@@ -1352,8 +1352,11 @@ autoupdate()
       sleep 1
   fi
 
-  if [ "$updatets" -eq 1 ]
+  if [ "$updatets" -eq 1 ] || [ "$updatets" -eq 2 ]
     then
+      local tsupstream tsinstalledver
+      set --
+      if [ "$updatets" -eq 2 ]; then set -- --track=unstable; fi
       printf "\33[2K\r"
       printf "${CGreen}\r[Checking Local Tailscale Version]"
       sleep 1
@@ -1378,9 +1381,12 @@ autoupdate()
       sleep 1
 
       # Checking for upstream Tailscale version
-      echo $(tailscale version --upstream | grep "upstream" | cut -d ':' -f 2) > /jffs/addons/tailmon.d/tsversion.txt
-      upstreamtsverchk=$?
-      if [ $upstreamtsverchk -ne 0 ]
+      if tsupstream=$(tailscale version --upstream "$@"); then
+          tsupstream=$(printf '%s\n' "$tsupstream" | awk '/^[[:space:]]*upstream: / {print $2; exit}')
+      else
+          tsupstream=""
+      fi
+      if [ -z "$tsupstream" ]
         then
           printf "\33[2K\r"
           printf "${CGreen}\r[Unable to Determine Official Tailscale Version...Exiting]\n"
@@ -1399,14 +1405,16 @@ autoupdate()
 
       # Check differences in version and download if newer official version is present
       localtsver=$(cat "/jffs/addons/tailmon.d/localtsver.txt")
-      servertsver=$(cat "/jffs/addons/tailmon.d/tsversion.txt")
-      if [ "$localtsver" != "$servertsver" ]
+      servertsver="$tsupstream"
+      printf '%s\n' "$servertsver" > /jffs/addons/tailmon.d/tsversion.txt
+      if [ "$localtsver" != "$servertsver" ] &&
+         { [ "$updatets" -ne 2 ] || { [ -n "$localtsver" ] && [ "$(vercompare "$localtsver" "$servertsver")" = "lt" ]; }; }
         then
           printf "\33[2K\r"
           printf "${CGreen}\r[Downloading New Tailscale Binary v$servertsver]\n"
           echo -e "${CClear}"
           sleep 1
-          tailscale update --yes
+          tailscale update --yes "$@"
           officialtsver=$?
           if [ $officialtsver -ne 0 ]
             then
@@ -1418,6 +1426,13 @@ autoupdate()
               sleep 1
               rm -f /jffs/addons/tailmon.d/updating.txt >/dev/null 2>&1
               exit 1
+          fi
+          if [ "$updatets" -eq 2 ]; then
+              tsinstalledver=$(tailscale version | awk 'NR == 1 {print $1}')
+              if [ "$tsinstalledver" = "$localtsver" ]; then
+                  rm -f /jffs/addons/tailmon.d/updating.txt
+                  return 0
+              fi
           fi
           echo ""
           echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Successfully autoupdated Tailscale Binary from v$localtsver to v$servertsver" >> $logfile
@@ -1692,8 +1707,7 @@ do
   echo -e "${InvGreen} ${CClear}"
   echo -e "${InvGreen} ${CClear} Please indicate below if you would like to enable and schedule a daily autoupdate CRON"
   echo -e "${InvGreen} ${CClear} job. This can check for both TAILMON and Tailscale updates. Please NOTE: Autoupdate"
-  echo -e "${InvGreen} ${CClear} will only update to the latest stable release. Beta updates need to handled manually"
-  echo -e "${InvGreen} ${CClear} using the option in the Main Setup & Configuration menu."
+  echo -e "${InvGreen} ${CClear} can follow the current or Beta release track for the Tailscale binary."
   echo -e "${InvGreen} ${CClear}"
   echo -e "${InvGreen} ${CClear} (Autoupdate Default = Disabled)"
   echo -e "${InvGreen} ${CClear}"
@@ -1701,7 +1715,11 @@ do
   echo -e "${InvGreen} ${CClear}${CDkGray}---------------------------------------------------------------------------------------${CClear}"
 
   if [ "$updatetm" == "1" ]; then updatetmdisp="${CGreen}Enabled${CCyan}"; else updatetm=0; updatetmdisp="${CRed}Disabled${CCyan}"; fi
-  if [ "$updatets" == "1" ]; then updatetsdisp="${CGreen}Enabled${CCyan}"; else updatets=0; updatetsdisp="${CRed}Disabled${CCyan}"; fi
+  case "$updatets" in
+    1) updatetsdisp="${CGreen}Current track${CCyan}" ;;
+    2) updatetsdisp="${CGreen}Beta${CCyan}" ;;
+    *) updatets=0; updatetsdisp="${CRed}Disabled${CCyan}" ;;
+  esac
 
   echo -e "${InvGreen} ${CClear}"
   echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}Autoupdate TAILMON Script  ${CClear} ${CGreen}(1)   -${CClear} $updatetmdisp${CClear}"
@@ -1722,7 +1740,12 @@ do
     case $newSchedule in
       1) if [ "$updatetm" == "0" ]; then updatetm=1; updatetmdisp="${CGreen}Enabled${CCyan}"; elif [ "$updatetm" == "1" ]; then updatetm=0; updatetmdisp="${CRed}Disabled${CCyan}"; fi; saveconfig;;
 
-      2) if [ "$updatets" == "0" ]; then updatets=1; updatetsdisp="${CGreen}Enabled${CCyan}"; elif [ "$updatets" == "1" ]; then updatets=0; updatetsdisp="${CRed}Disabled${CCyan}"; fi; saveconfig;;
+      2) case "$updatets" in
+           0) updatets=1 ;;
+           1) updatets=2 ;;
+           *) updatets=0 ;;
+         esac
+         saveconfig;;
 
       [Nn])
           schedule=0
