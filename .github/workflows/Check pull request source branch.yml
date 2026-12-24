@@ -1,18 +1,31 @@
 name: Check pull request source branch
+
 on:
-  pull_request_target:
+  pull_request:
+    branches:
+      - main
     types:
       - opened
       - reopened
       - synchronize
       - edited
+
+# This job only compares names, so it needs no token access at all.
+permissions: {}
+
 jobs:
   check-branches:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Check branches
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
         run: |
-          if [ ${{ github.head_ref }} != "develop" ] && [ ${{ github.base_ref }} == "main" ]; then
-            echo "Merge requests to main branch are only allowed from dev branch."
+          if [ "$HEAD_REPO" != "$BASE_REPO" ] || [ "$HEAD_REF" != "develop" ]; then
+            echo "::error::Pull requests into main are only allowed from this repository's develop branch."
             exit 1
           fi
+          echo "Source branch OK."
