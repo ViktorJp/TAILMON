@@ -63,8 +63,12 @@ customcmdline=""
 tsretrywait=0                                                      # Keep-alive just restarted Tailscale, so the timer runs before the next try
 tsdownmailed=0                                                     # The current Tailscale outage has been emailed
 s06left="none"                                                     # Service settings that the last drift repair couldn't get right
-selfsigstate=""                                                    # This copy's signature: ok, invalid, unsigned, unchecked or no key
+selfsigbackup="/jffs/addons/tailmon.d/tailmon.sh.verified"         # Last copy of this script that passed its signature check
+selfsigalerted="/jffs/addons/tailmon.d/selfsig_alerted.txt"        # Copies that were already emailed about
+selfsigstate=""                                                    # This copy's signature: ok, invalid, unsigned, unchecked, no key or missing
 selfsighash=""                                                     # The copy of the script that selfsigstate is about
+selfsigrestart=0                                                   # An altered script was replaced, so restart into the verified copy
+inmonitor=0                                                        # The monitoring loop is running
 progresspromptactive=0                                             # Tracks the monitoring prompt line
 laststatustext=""                                                  # Last status text drawn on the prompt line
 lastinputtext=""                                                   # Last input hint text drawn on the prompt line
@@ -296,24 +300,99 @@ releasesigverify()
 # ===== Release signature: end =====
 
 # -------------------------------------------------------------------------------------------------------------------------
-# selfsigcheck checks the installed script's own signature, again only when the file changed or it couldn't be authenticated
+# fileversion prints the version of the TAILMON script in file $1
+
+fileversion()
+{
+  sed -n 's/^version="\([^"]*\)".*/\1/p' "$1" 2>/dev/null | head -n 1
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# selfsigsave keeps the installed script as the last verified copy, and writes to JFFS only when it changed
+
+selfsigsave()
+{
+  if cmp -s "$apppath" "$selfsigbackup" 2>/dev/null; then return 0; fi
+  cp -f "$apppath" "${selfsigbackup}.$$" 2>/dev/null && mv -f "${selfsigbackup}.$$" "$selfsigbackup" && return 0
+  rm -f "${selfsigbackup}.$$"
+  return 1
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# selfsigrestore replaces an altered script with the last verified copy, if that one still passes the check with the keys in file $1
+
+selfsigrestore()
+{
+  local resttemp="${apppath}.tmp.$$"
+  if [ ! -s "$selfsigbackup" ] || cmp -s "$apppath" "$selfsigbackup"; then return 1; fi
+  releasesigverify "$selfsigbackup" sh "$1" tailmon.sh || return 1
+  cp -f "$selfsigbackup" "$resttemp" 2>/dev/null && chmod 755 "$resttemp" && mv -f "$resttemp" "$apppath" && return 0
+  rm -f "$resttemp"
+  return 1
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# selfsigalert emails once about each copy that failed the check: $1 = its md5, $2 = the reason, $3 = what was done about it
+
+selfsigalert()
+{
+  if [ "$amtmemailfailure" != "1" ] || grep -qx "$1" "$selfsigalerted" 2>/dev/null; then return; fi
+  { tail -n 19 "$selfsigalerted" 2>/dev/null; echo "$1"; } > "${selfsigalerted}.$$" && mv -f "${selfsigalerted}.$$" "$selfsigalerted"
+  sendmessage 1 "TAILMON could not be authenticated" "$2" "$3" >/dev/null 2>&1
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# selfsigcheck checks the installed script's own signature when it changed, or couldn't be authenticated, and replaces an altered one
 
 selfsigcheck()
 {
-  local newhash laststate="$selfsigstate" sigline method
+  local newhash result reason restver="" laststate="$selfsigstate" keyfile="/tmp/selfsig.$$" sigline method
+
+  if [ ! -f "$apppath" ]; then
+    selfsigstate="missing"; selfsigword="missing"; selfsigcolor="$CYellow"; selfsigreason="$apppath was not found"; selfsighash=""
+    return
+  fi
   newhash="$(md5sum "$apppath" 2>/dev/null | cut -d' ' -f1)"
   case "$selfsigstate" in
     ok|unsigned) if [ "$newhash" = "$selfsighash" ]; then return; fi ;;
   esac
 
-  releasesigverify "$apppath" sh "" tailmon.sh
-  case $? in
-    0) selfsigstate="ok"; selfsigcolor="$CGreen"; selfsigreason="" ;;
+  # Use the keys of the last verified copy if there is one, as an altered script could bring its own
+  sed -n '/^-----BEGIN PUBLIC KEY-----$/,/^-----END PUBLIC KEY-----$/p' "$selfsigbackup" 2>/dev/null > "$keyfile"
+  if [ ! -s "$keyfile" ]; then releasepubkeys > "$keyfile"; fi
+  releasesigverify "$apppath" sh "$keyfile" tailmon.sh
+  result=$?
+  reason="$relsigerr"
+
+  # A file that is still being copied fails too, so leave it for the next round
+  if [ "$result" -ne 0 ] && [ -n "$selfsighash" ] && [ "$newhash" != "$selfsighash" ]; then
+    sleep 3
+    if [ "$(md5sum "$apppath" 2>/dev/null | cut -d' ' -f1)" != "$newhash" ]; then rm -f "$keyfile"; return; fi
+  fi
+
+  if [ "$result" -eq 1 ] && selfsigrestore "$keyfile"; then
+    restver="$(fileversion "$apppath")"
+    echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - WARNING: TAILMON failed its release signature check ($reason) and was replaced with the last verified copy (v$restver). Any edits to it were undone." >> $logfile
+    echo -e "${CClear}\n${CGreen}[An altered copy of TAILMON was replaced with the last verified copy (v$restver)]${CClear}"
+    selfsigalert "$newhash" "$reason" "It was replaced with the last verified copy (v$restver), and any edits to it were undone."
+    # Exported, so that the notice is still there after the restart into the verified copy
+    export selfsigrestored="$(date +'%b %d %Y %X')"
+    export selfsigacked=0
+    selfsigrestart=1
+    newhash="$(md5sum "$apppath" 2>/dev/null | cut -d' ' -f1)"
+    result=0
+  fi
+  rm -f "$keyfile"
+
+  case $result in
+    0) selfsigstate="ok"; selfsigcolor="$CGreen"; selfsigreason=""; selfsigsave ;;
     1) selfsigstate="invalid"; selfsigcolor="${InvRed}${CWhite}"; selfsigreason="Signature does not match - this copy may have been altered" ;;
     2) selfsigstate="unchecked"; selfsigcolor="$CYellow"; selfsigreason="The openssl on this router can't check the signature" ;;
     3) selfsigstate="unsigned"; selfsigcolor="${InvRed}${CWhite}"; selfsigreason="This copy has no release signature" ;;
     *) selfsigstate="no key"; selfsigcolor="$CYellow"; selfsigreason="This copy holds no release key" ;;
   esac
+  selfsigword="$selfsigstate"
+  if [ "$selfsigstate" = "ok" ] && [ -n "$selfsigrestored" ]; then selfsigword="restored"; selfsigcolor="${InvRed}${CWhite}"; fi
   selfsigsigned="$relsigsigned"
   selfsigkey="$(printf '%.16s' "$relsigfp")"
   selfsigtime="$(date +'%H:%M')"
@@ -336,11 +415,47 @@ selfsigcheck()
 
   if [ "$newhash" = "$selfsighash" ] && [ "$selfsigstate" = "$laststate" ]; then return; fi
   selfsighash="$newhash"
+  if [ -n "$restver" ]; then return; fi
   if [ "$selfsigstate" = "ok" ]; then
     echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON passed its release signature check (key $selfsigkey..., signed ${selfsigsigned:-at an unknown time})." >> $logfile
-  else
-    echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - WARNING: This copy of TAILMON could not be authenticated: $relsigerr. Official source: $homeurl" >> $logfile
+    return
   fi
+  echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - WARNING: This copy of TAILMON could not be authenticated: $reason. Official source: $homeurl" >> $logfile
+  if [ "$result" -eq 1 ] || [ "$result" -eq 3 ]; then
+    selfsigalert "$newhash" "$reason" "It was left in place, as it could not be replaced with a verified copy. Please reinstall TAILMON from the official source."
+  fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# selfsigack hides the warning about a replaced copy; TAILMON keeps showing [restored] until it is restarted
+
+selfsigack()
+{
+  if [ -z "$selfsigrestored" ] || [ "$selfsigacked" = "1" ]; then return; fi
+  export selfsigacked=1
+  echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Authenticity warning acknowledged. TAILMON shows [restored] until it is restarted." >> $logfile
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# selfsigbanner prints the authenticity warning at the top of the dashboard: a copy that failed the check, or one that was replaced
+
+selfsigbanner()
+{
+  local line1 line2 line3
+  case "$selfsigstate" in
+    invalid|unsigned)
+      line1="!!! AUTHENTICITY WARNING: This copy of TAILMON could not be authenticated and may have been altered !!!"
+      line2="Script: $selfsigstate - reinstall TAILMON from the official source: $homeurl"
+      line3="This warning can't be acknowledged. It clears once a correctly signed copy is installed." ;;
+    *)
+      if [ -z "$selfsigrestored" ] || [ "$selfsigacked" = "1" ]; then return; fi
+      line1="!!! AUTHENTICITY WARNING: An altered copy of TAILMON was replaced with the last verified copy !!!"
+      line2="Found $selfsigrestored - TAILMON v$version was put back, and any edits to tailmon.sh were undone."
+      line3="Press (W) to acknowledge this warning. TAILMON keeps showing [restored] until it is restarted." ;;
+  esac
+  echo -e "${InvRed}${CWhite} $(printf '%-110s' "$line1")${CClear}"
+  echo -e " ${CWhite}$line2${CClear}"
+  echo -e "${InvRed}${CWhite} $(printf '%-110s' "$line3")${CClear}"
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -348,8 +463,9 @@ selfsigcheck()
 
 selfsigblock()
 {
-  echo -e "${InvGreen} ${CClear} ${CWhite}TAILMON Authenticity:${CClear} script [${selfsigcolor}${selfsigstate}${CClear}]"
+  echo -e "${InvGreen} ${CClear} ${CWhite}TAILMON Authenticity:${CClear} script [${selfsigcolor}${selfsigword}${CClear}]"
   if [ "$selfsigstate" = "ok" ]; then
+    if [ -n "$selfsigrestored" ]; then echo -e "${InvGreen} ${CClear} ${CRed}Altered copy replaced $selfsigrestored${CClear}"; fi
     echo -e "${InvGreen} ${CClear} ${CWhite}Signed:${CClear} ${CGreen}${selfsigsigned:-unknown}${CClear}"
     echo -e "${InvGreen} ${CClear} ${CWhite}Key:${CClear} ${CGreen}$selfsigkey...${CClear} (checked $selfsigtime)"
     echo -e "${InvGreen} ${CClear} ${CWhite}Methods:${CClear} $selfsigmethods${CClear}"
@@ -511,7 +627,7 @@ downloadtailmon()
     return 2
   fi
 
-  dlver="$(sed -n 's/^version="\([^"]*\)".*/\1/p' "$dltemp" | head -n 1)"
+  dlver="$(fileversion "$dltemp")"
   if [ "$beta" = "$dltrack" ] && [ "$dlver" != "$2" ] && [ "$(vercompare "$dlver" "$version")" = "lt" ]; then
     dlerr="Download refused: it is v$dlver, older than the installed v$version."
     rm -f "$dltemp"
@@ -524,6 +640,7 @@ downloadtailmon()
     return 1
   fi
 
+  selfsigsave
   echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: The downloaded TAILMON v$dlver passed the release signature check (key $(printf '%.16s' "$relsigfp")..., signed ${relsigsigned:-at an unknown time})." >> $logfile
   return 0
 }
@@ -702,6 +819,7 @@ progressbaroverride()
           [Ss]) startts;;
           [Tt]) stopts;;
           [Uu]) tsup;;
+          [Ww]) selfsigack; timer=$timerloop;;
           *) timer=$timerloop;;
       esac
   elif [ "$menu_line_submitted" -eq 1 ]; then
@@ -3224,7 +3342,7 @@ _SendEMailNotification_()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# sendmessage sends an AMTM email: $1 = 0 success/1 failure, $2 = event, $3 = old version (or the reason), $4 = new version, $5 = direction
+# sendmessage sends an AMTM email: $1 = 0 success/1 failure, $2 = event, $3 = old version (or the reason), $4 = new version (or the result), $5 = direction
 
 sendmessage()
 {
@@ -3324,6 +3442,18 @@ fi
         printf "<b>ALERT: TAILMON</b> did not install an update, because it could not be confirmed as a genuine release.\n"
         printf "<b>Reason:</b> %s\n" "$3"
         printf "TAILMON v$version is still installed and running. Please only install TAILMON from $homeurl\n"
+        printf "\n"
+        } > "$tmpEMailBodyFile"
+      elif [ "$2" == "TAILMON could not be authenticated" ]; then
+        emailSubject="ALERT: TAILMON could not be authenticated"
+        emailBodyTitle="ALERT: TAILMON could not be authenticated"
+        {
+        printf "<b>Date/Time:</b> $(date +'%b %d %Y %X')\n"
+        printf "\n"
+        printf "<b>ALERT: TAILMON</b> found that its own script failed the release signature check, and may have been altered.\n"
+        printf "<b>Reason:</b> %s\n" "$3"
+        printf "<b>Result:</b> %s\n" "$4"
+        printf "If you did not change the script yourself, please check your router. Official source: $homeurl\n"
         printf "\n"
         } > "$tmpEMailBodyFile"
       elif [ "$2" == "Unable to reach Tailscale repository" ]; then
@@ -3596,6 +3726,11 @@ vsetup()
     tsver=$(tailscale version | awk 'NR==1 {print $1}') >/dev/null 2>&1
     if [ -z "$tsver" ]; then tsver="0.00"; fi
     selfsigcheck
+    # Opened from the monitoring screen, the restart waits until this menu is closed
+    if [ "$selfsigrestart" -eq 1 ] && [ "$inmonitor" -eq 0 ]; then
+      sleep 2
+      exec sh /jffs/scripts/tailmon.sh -setup
+    fi
 
     echo -e "${InvGreen} ${InvDkGray}${CWhite} TAILMON Main Setup and Configuration Menu                                             ${CClear}"
     echo -e "${InvGreen} ${CClear}"
@@ -4658,6 +4793,7 @@ if [ -f "/opt/bin/timeout" ] # If the timeout utility is available then use it a
     timeoutlng=""
 fi
 
+inmonitor=1
 while true; do
 
   clear
@@ -4679,6 +4815,10 @@ while true; do
   done
 
   selfsigcheck
+  if [ "$selfsigrestart" -eq 1 ]; then
+    sleep 2
+    exec sh /jffs/scripts/tailmon.sh "$@"
+  fi
 
   if [ -f "/opt/bin/tailscale" ]; then
     tsinstalled=1
@@ -4723,6 +4863,8 @@ while true; do
     tsver=$(tailscale version | awk 'NR==1 {print $1}') >/dev/null 2>&1
     if [ -z "$tsver" ]; then tsver="0.00"; fi
 
+    selfsigbanner
+
     #Display tailmon Update Notifications
     if [ "$track" = "0" ]; then
       if [ "$UpdateNotify" != "0" ]
@@ -4739,8 +4881,8 @@ while true; do
     fi
 
     #Display tailmon client header
-    echo -en "${InvGreen} ${InvDkGray} TAILMON - v$version - [${selfsigcolor}${selfsigstate}${CClear}${InvDkGray}]"
-    printf "%$((24 - ${#version} - ${#selfsigstate}))s" ""
+    echo -en "${InvGreen} ${InvDkGray} TAILMON - v$version - [${selfsigcolor}${selfsigword}${CClear}${InvDkGray}]"
+    printf "%$((24 - ${#version} - ${#selfsigword}))s" ""
     echo -e "${CWhite}Operations Menu ${InvDkGray}           $tzspaces$(date +"%a %b %d, %Y %H:%M:%S %Z %z") ${CClear}"
     echo -e "${InvGreen} ${CClear} ${CGreen}(R)${CClear}e-${CGreen}(S)${CClear}tart / S${CGreen}(T)${CClear}op Tailscale Service              ${InvGreen} ${CClear} ${CGreen}(C)${CClear}onfiguration Menu / Main Setup Menu $rldisp${CClear}"
     echo -e "${InvGreen} ${CClear} Tailscale Connection ${CGreen}(U)${CClear}p / ${CGreen}(D)${CClear}own                   ${InvGreen} ${CClear} ${CGreen}(L)${CClear}og Viewer / Trim Log Size (rows): ${CGreen}$logsize${CClear}"
@@ -4761,7 +4903,7 @@ while true; do
 
     echo ""
     echo -e "${InvDkGray}${CWhite}Tailscale Connection Status:                                                                                   ${CClear}"
-    tailscale status
+    tailscale status --verbose
     tsstatus=$?
     echo ""
 
@@ -4931,108 +5073,108 @@ exit 0
 
 #} #2>&1 | tee $LOG | logger -t $(basename $0)[$$]  # uncomment/comment to enable/disable debug mode
 #Signature: sigmon/1 project=TAILMON file=tailmon.sh version=1.4.6 sig=ecdsa-p384-sha384 key=sha256:373d67903a61dcaf45cac1bd1af69561a24f1497a744e8cc36b732b124cf995a pq=ML-DSA-87 pqkey=sha256:18a1b9ba7caff5565121beb48df032863c94acce406b3eb79374b04b8ade50de
-#Signed: 2027-01-01 21:49:08 UTC (v1.4.6)
+#Signed: 2027-01-01 22:26:35 UTC (v1.4.6)
 #-----BEGIN ML-DSA-87 SIGNATURE-----
-#5UMkM47FImO9qOzRSdbR500J5YF1eR1WvzLlAlhNhRF+8w47TUyy0Xw7wAh7Wn6z
-#jXhJKA0EQdZj5JVmHvnOL9GAGNpOXbWejrdzFiEZua1uguXrzojXEmYSBM8a4eQ8
-#jgGCQCyKGBlsentFYBxm2EHK1ayZCc5dR3R7oJiOYJgjVGkjb0TlNbdeclhewONv
-#Zyglsi3bEYfqfwjPwuUXqcWwQ5S32kr0sMQTvvuYr2h2x6RgX5EvKAVQ0KIIC7u2
-#39JEh1LA6GT51TgkS3MWtG19D/3VVBQopWaDPrAn9mKLYsPk7XxiWVhdUGWXtk6v
-#DWsc44cAlRLGeOaSvfJV2pJfP7Q2OYm+x98c+YHUFpiZ+rln5jTrwq3QGL0OD+PP
-#slnuTqBbO9ZQNnC+0z7gQLmpCh8Crb/aqhHmXunhV2ONi+smik1vwnxv/lywSqAg
-#miEQ9ZuA2e6UsKIXNxECfL4r3tklxHtpx0jETaOmhAZq4zvpE1fR6pri9VfjubQw
-#P/MYULIAgumsp42eriMVUfUvYxKvCW0UhYrKgnJvvkWg7YknGBE0fun6c8+cyhRR
-#VJl/sTjsqHIuFdtG9ZLrKhdiFfimrzPtogt1EJAOCmmvfgJBZtdM3t/UAHZS4ckw
-#D8Z92UeA985YJd+7QInRKiaXYa+Qwxgqidreuuh6cwCWLm/GJoYI0psVXYdoPdDW
-#/NkvBwgqMWmKUsj/JoDXYeymg44+E7TN24F71UdfjI4X19JrqtdVU5VAyy/jOMbw
-#B/QnGDi8+fLNj0yTF/nRIDphzvfnIy2B0jAj6sD5Sru1LO9GZtgBDfnYetvGaPBV
-#yEUAXO1UkHM02XpJGoDncLzkWNSlyq/d+nUS/75bQPREM2Tkfb4Eg6tjlvQdnzdu
-#/jUX2MsD0QvCVMJBIF3B6ybK700XVuHlSmtEH1NFPWAe3XxR6ksU7w0xHywO4VFk
-#hc6gPIWgPEF1yyUSIbfDODZajIOf78nrJppNZZRNB2fDA4uYc+Wzm4ypw0H48et4
-#JG0z5QMrTs7XAXj2iWoy74kvxaV8ZXmknZQTkdHY/Zy55O4Dd8PC4vZLWogluKbO
-#+HRSiGZ8oZoUZZ/LfdATDjLno26OPkWF7l5YuUTx0SfAaYdF4lG7EwxvIrn9kcWk
-#kv2DVvEiToolukkDYSBj7Jedhsc9c/jzxxV9ikiSnG5QLC0f65WCtSdGVvwhAwse
-#JsyL+RQtbTh1NicMaCHFnh2ka6dM61iYtCwE/IZslw9nk8VZVwm6/KoHiZA2kYFF
-#HS8/xJ+aKngfiFm5GTNAFX/GOfYPhQAoLnN2UbTnBzkzIXyNuAuqR7Be++HwhqZv
-#6H0m1iBmcjp5QzWjB09bzwKi/BuXxrWnxX2r36fhh9gVosjXOjdxAK2V7w4Y2QJM
-#KoBXFV3bHGg1/DYNoQCy1Zh1Qqzd9gnT38Vpje+mP5uFLfOLi71P8bc9hSj2bkv5
-#U2d++2lPnjK73kvEBTN/G3s5r5NA54x2nmW0MMSLpwznVnWYFmYBg3+z//VC3q5p
-#UvCCOboqagXvZXQL5WZfVLPSKbhmECMXPbDgo3NcXJWjSmRMvPZAT3g7CrJ4BHy/
-#qvnurVPfLZENLo28/Yt45y6M38LjKlSbIlEwKwF4rje4VDHlwy3mGglr+Adc8DM2
-#PPl1EeXlaYd+QqTds6z+xnDZZSZo55qvOXr6DFOvxFYjNxNkHYwlhsicowA/fZVu
-#ZhTkoTzkwsV1HzkI1UXIighms6DvO42/zlpQ4aUJXJTumlp+k2DtSgBl4NMlp95Y
-#3fokMOvp0ZOHlv2LSN1WStKdP3BepTJWiZMYlk0RQXEOTp+km8HBRXfnQgvtYA8+
-#eKV91MD/yEUiOQ4nRxn+vS0PFMT8J61/HMYmgVJ9G3nMT3Bj85f/JUM7mLGSxSDB
-#GNFB6qlpWFN8LVsvqxqEFAUXPqcvIBnZZUXmq34V2WmKtHXFGELf8aTglW6S2M5M
-#CJeU6UMKg7lK9c0pXgk0iBuu76QPAUTqZIMiludgtsm65QNMV+Q1SjgqVexR6av6
-#Icp6gXoUGW/QwAjiNZjX0cbbCcg1JCsapCdYsbuHYpusS3jqzR55x4iJP7ZR0JD9
-#l37Sc38ZrScK7y11b4iXc6d+oTsAfWATwdYfG5hoZnrpyltgfvdutuXhNZom1/JA
-#nTxCtLml5RifkRQzSuK60RQNfyfkgzpv6CiQ/Z5cc0XY6UHwfvCDUOGKe8yNH6v0
-#X58OxzovrPodCECIdGJTAf66NzeuCUYtToAKWAiCTbubqCcsHjAQhnHHIaARP67L
-#y5G2NfUCUBBwDfI7uHxwVUOCRHYJlEnn0sv3V09RO0Px6x9Cm15Y23m8+Bz3AwEh
-#V/NYm4s3kEAdttNpS1Bmfo20rBd+X72uVojBarF+/V4DOjpt0JT3ix6VkIBUgNad
-#xljlX2soIqLChFOzdOcmZpCmwthXlOMOgnWN0/QBHduRuyglwaXpbyITmOaFJ/j3
-#0q8X3tHePlRZDJnmyTvYVGM8gUuHtn9MUM4oWvdJbzTQ+8qtIP6mm3tlFT7yN+2C
-#GXw5GDvwFo1Jq8XRrHjXy6FLGiczyesZLjxgs2k1FppM9vDImHdjO27Df4i2WZjE
-#CH2a4OU0INGXZIIWgYgcW5IE06EpBgw+WBlbBkXAwfsy2l2YjaHm1TxVDcPsiikA
-#7S3QERUCfiTZyg1a2JirtZAdrbujsarOp1wSSqFLmkfSvl1SAN56WdckjOFZ+SrK
-#qX/LpB/9QRSdLMtFtt+bJ/8sPsXYXBm0QLCw255hdPBHywimNkroJ0f9BXwTz7EW
-#qkgAGmqVoB49eZslfG7Kz6QE2hSJ93XE7EISDsGcu/kzfAfPIx43nVvMpr3Z+tDM
-#qgLOxGZr+WgIsI6fk1EqwRP4Tcdvsc1a4aAXjkq8PoGPecOYl/FF7a3cCJi/Igzk
-#7P+tyvrOzm1og61CV7ToJ5Y1ET3zsk+N+4EyYcDarc5TU6T9fgNpK1WrqG3o30PM
-#r1heUNXbbQ6DfqRi7+TCM4rG8EtFpnXkVGzDy0pYDbRl7kJ6GM5w6O2Z5lA5y/0r
-#zvA2I6QcXZm5O75kVKb3TJU3G0lo2d0Y+SZE7PSNNserBkxSfZdA/LDDEiZYzIDa
-#mXfVgSX3XnIZP+NBU85Tbx7d/H0KdpjixTwPiDyuawlYYiML9RAPwMK/esqMHo4c
-#qX6LQYTnkhnAbIVl/tYaTMrbjHaKZ0GYrr8yXVPQo3m9zYXrrJ+BoKwQo/be9RuO
-#SVK5AVNr4KwnPNajnFbfJuL+s+YnQ6yaj7mDO97VeKQ3Vp08T0WsiA7Tu9u3OwAT
-#NOlC+7bhSbKBk7zHawbHHve3m7HBR8sHev8QsViU/9ZF48JV9NTNSb8HUDWkmXLL
-#TlpFsPsy5V2mFjxkxy7SNl/jOI/v+3FAMnRvMTyVf3W2g9Z30flFRCxJv4wabo4q
-#CJMXQOWOTeW2tI1CWcY4nTKXceD57F1wqiqSs4Ej+B57t9a4Nnzzjo+HM4ZLh3dx
-#VFZTgj2zIrSEgrdBckJWq3mFj850d1k3lDiiP9bgHV+HptFRfDSKtXRn+8totBry
-#9N4rrWDnmAyuT70wFmtmdLIuEkWM18n53J93t5WMLKMcbBNb3xc9f0ijeNqD3zFc
-#rrWWHMECiyTI3R6axOG5f7CiVgZbbprudrzeMUGrLvOyUc/9PObmm/6lGTFpZuPA
-#xxcYiDi06XSR/Oaryu2NAK0CxghNe3fbNKspXjrj7C2fRUBTH3pXZWtg2YKGoBfa
-#Rx2YF0UfaxSNNUYnXkVKgoN/Hn7yA9vCmqu2PNcdEeabFu5hrDYNC8r1IDfu7Zb9
-#LknILbzhJJQ9LIIUgyzMR8VpvmdkTGuGCXDWugH9Dqu+8sjMe4fxCe6NBV37jmo+
-#EwFLekdMP/ZSEszaYD7xf9+GBw3I4zGmMrCbt1ihDnA+a1zYjFajf3xB9/BOc8UL
-#TNtukwcqLuxytYwsBgLh2xPZNKO+48Jji9hxZ2Ll9Kh5Sf/mhnXGs2xYBC3c3iWn
-#nFujJcCTY25jt1QKlwfai6TuP3WjFF+Qj58E5puy0oFCjCRTO21RcAqU835xZ5lX
-#MgDjI7OGk8UpbLN8IhjUzCxe49zGJrApQuSOe5k+i1uXbcHmANJd029l2MLxR/1d
-#3+zXom/BnGHw7PDmZKzg2Et6eSMyl9gfWEJkUNPzU68x30CXgzhGy8JYBmrQTw6Y
-#rIrtUzZZSbenCHsM/6z52INa20YRaNwDHGpdiuMQ0PJgkOTjuNKnah8+iYqbaUVp
-#jSh64eUG4uO77sWFsvP2ptBO1ajXTbwLoOrogELSPKXF+jJ0xjWcnfudBgIjLt8w
-#PpJamh+SfXPKDHHlNzvWw2b+HxzlecaV/BEkwYb+4HklsT66sTajbKbfOpFbvWfq
-#jS+bA5aqLufZ7lR3Jbov0gvB6eZJiHHvXSYxkYqpqFUjYHnBRXIgJpMoC6BVB5AT
-#Co++n7odXIkyz/Z+Zq1UgA3RhNoisxHqe+2b0GH01GBsBPlwDe8M3NOtaR5RATiw
-#xjbyv3Kwhgx9jya7uSqOwwtidgzktzPzktagSJXtZu/G3kRRn3ddwiYCFxP0RVzi
-#Cdw6/Nyt58i3QScNHALNWq0HA37q4LTrk+NFrH97uaUHIvoCkvX5InizDHJJT84P
-#g46urzqMUibGt3+X1+IPjQSs8db2zhKqjB7uJ0a1Z0LP7Vc4GBwzWun8SoLlOUTx
-#p6R6itGvVrAm5guZ8Y1SLd9Ljb5Fq4n6OnHfNHBFJJV2v8YXGD7C27I04wld02vO
-#MnE6+bqW+hqXTWQh/w+uzZUQgIswcEO0KrN/fwfKepmkMdDsXmzdssNOFSwXamrB
-#n11N6FyR0sR9iIY7O6hzNztSI5dLYn8zEuuUSXqI6zJkyT/lDuG2F49VW00daZOA
-#xPyzFgZALVsrWRIsP86pnjUDuPBJNup9RfwyXfNgq7EVw6NuV7qiiYBaLStM7VEt
-#QjEv5NZWi/e43w812wNqC5iAjMt3p5IY5FqXi1ZGZlYg2XVZmqatW8g95i8Sr2t4
-#znpaVvmSkagroMWIdCOEC4nOseYyuPtSUerBxxmTzfZ5ND/uQexjTZ9HZmB18USF
-#gB2eb8UiWMD/GigTpXQgNU9Xxwsk0t2uOkwHWtkJOcbbC9GAqv+6cKd0/D6cHefP
-#v3EJ/sQCNNIxTDBTwhi60ZkysCm9RC43qB7EO/JwX+2sdHLVMzkO2MDxO0E2zW+h
-#1B6PIKMFQqJ8HnQ3yFtpsqfV2Gke9oJr6YgSSgpExA31E+32irOAjygcweC4SybL
-#jE37BhxcgdxNIZKMeetywRBHIQc/2zX0bOu34RXeda5BBqwIw04Uz4QigsA9/9+s
-#LAWZvDkyvUwg+dCZ0nvl1wVO2IBNV0hqO0GP7t4SHn4IUYeCqSg08vwJk2DO0N+g
-#/jKiBxzKy1gFGYdd7B3/Hv0koMdPx4vPTr5OYS4gs9xXCUtLCjVlz0WG1FffBquh
-#nJACm01muKwRs2TyrL+Yw6di817qlenK/FW4btysg71gcxEk5lxXqJTcVCimLQXO
-#L+Y9sIZ6rjYMT8ezznh3UaY9UqIEpVETT0X0Ipmktt93St/dSO60E0amVI3Cyaoj
-#0HC/s/TbH2nXv6s9T8WDHJiv4/xb+KmZwWkTFxUoxvPQ8H4fSDydzpYbWNI0Ifcl
-#YEVs5MpbG5o8oKRR83qILdI/CL2bQkcq+uOLU9lfFysBQ/cRt7NOVQDP6xxVwe0j
-#dQd7P4uAg4yZDV+97szYGGjibjqr4dOD48XkhsXgQAS7IoNZPlOz/mnJ9h5l71g+
-#qJ50mO2k1sx5OFzWLKY7eWNLpPdkXIQrH+nrD9nFm23b0hF08xkEvxlgAyNGcaek
-#Lv6ZsLvdjicmw+FCocMcZoBrJsgIxMR76vh5AXspq6kU374evsDURA8ly20FQapN
-#URdzicYl8dqJqtwGDQcr2tFV5kNu/vVRoD/GSl22RTXKKLGiPCJ31PzDWdhxFErU
-#Ve+Zdd0zeghD8eL3xQrONK2ifno6QXsj/zVClf3w+C4BJy5EWoentcjVmM7f4glB
-#YX6vz9L7GhxxmZzf6PwAAg0OSk6SpqfM0y5HTZqgufwaIyldf5GbzuPuEjJWWaKw
-#5QAAAAAAAAAAAAAKDhYeKTA6QQ==
+#3JM0DUheaysMIeKGMDDrb2w0kbSnTHWgtMEoeWdq+DDzK8GF16ctcypprb1D8VFH
+#hgfiiKMH/bKltecmd+YS3nn3j+s4dSvsDn2q18+hKWd/VaEMzEht57RXCZRI+/XZ
+#Sj+tOSGDWhePXnDwAN9+iCT1aSvcvRhWAhzn46s4Cg/kIF3LRwqhKPkzNCibqym4
+#xBbPk/DtniR907znJ1Ic562yy/SnctHRvb8vpZTYqN2L7q782kIUdmftV/cXQt1Z
+#ARMZxiUITDMERU+8H8ItIQ/Xmb+5FwUSSpAQQFFw9nYgvP9uGfBL8e+nScLMzITg
+#YqTOOd4VelZ+j1C0Whs+qc/tjYj41MByjAEko01qaiGfuWTubKb7ZrRydPRKBcnQ
+#kbjYqDfNz/pgCZhH+JCn7PZ99nizdn9FoflbjFxMdX/GFMpRWIYFoiioF9dlTwA3
+#U4kjiKfHmuzJ1jzmeAILaLdUZ0bKY+scynYN/6N5ggjKe+Sc7J/95N4Q4/y3L4aw
+#lUbzbM73ViXGlMqlShPKc24Hi9wM/CQjF2pk2NTQvjFaMZx4AiB+lsTmjxAln5q+
+#vZmp5LmaHi6u0Hux7YqwCi+VtTaSrbOJUb/GRiAXeOJnDt1xUug0p1ZGY6MH8pRe
+#E5Lp4IJF54bM1QCWbdb1oThiVQsVxi9TbDbxtgM71KVqID9KwXDyHBKgLKruT2MY
+#BWQKUoRAoQWOT2rBRIx4Z3LMmuOTWllBVaiZFhvh20nRPmtWABZt0nJKQYTiQ6ns
+#UABgjUAS2WHc1gaUFmTMh8ESk4IVPJ5a70qLWYxAWVebAoo1i1opEIAZ++wrJHoF
+#R+fHNd5IkgwcXPb2ittJ42nASnxR0yjO08pD5boIAXdS8jhHYlaL16j2rBmWAj89
+#UMOzGCIxiJ4mFNIIHSZncpxdvkbegNSOH5gERse/mBeLgR90VQWJme6cefd1lSOt
+#K7ibhPKyqWdf7aAgpv34p6WOwiW56ShKhZVUE6iAmIEOWSjaC7eNlMkkuTTZziIX
+#xj0A7ktTQ8dsPLfZzwt7SnAr9S7HIb7T4TPmG2wI+4hRQNX4MwaMZz8BdQs87aoC
+#6xKVJaJV9Sti6AwxznL85lPSo/ij9PS7pBV1YVeKMwLyjyvmxAW4pOE29cZon/7V
+#i7LZfRCm52ZAQw3fkpaM7gNH1XH032M/dVM6SfS4r5QV8uJ+tKoosWUjXPub2Grp
+#pBy4jXrzGny2sOx4gqjarBd4LXONe8ZlQ2+yykjGn7kfa6KMs1dgWjUHfSVPyC03
+#CzABRQ1XLvymFSIgyu6VE7RQqvzhILqS3qg5PnpRh6ziIVHL8ApIl8B05bAv4B3q
+#S/US9BIBmi4r05H2lJZcmBMi03CdT4zHfEOJi8ZXoJErx0gSr/uvRmGtJbh0TNpr
+#Iezfe6QG8PH0PI+u0C7/Re8SAAlVtmBNeoZRz9bjOMoLB2e5g4Y/+fVA9V3kV1ps
+#NSllUyFqWF3HNUOQd5plgA36fTsX/4iZfOjJIl2CftIim3wcYSN0RzFOdXPZM6gv
+#T+1V1L7Q3DzVMm5uOPndMjPBVWz8FvWp34wqrMZmyRL3/2VxqmxJejG5zbWKB7LX
+#B/Tq7zJyUVUcCA0fduV5UwKNPM4vQlKCzBm7cmhd0uRQ32AE8tog96Stp3h7ceao
+#ma/qiwm1exr/Y+by9ks1nbcH4/xGJHI6d4C+gCT8+YaNL0eTE5giHfxIDhnBIPrz
+#Gz3XL8dIk7sUB9PwLB495Qq9zEQeNomaC8HxFC/gNiLhIez/syrkIcZmEou72lh3
+#VDaSoriNHupGcRSmSQdPaR1ufqCV/3zn5mnf0ycQzrdekV8907kjfl6GJFcCWk2C
+#SS+NYY8LdGnktGBFZa2T2GMF66jQO6wmjsdMmy2ygWC/7ubUf7oUIHJB8nCBc3+U
+#bc/WReVta+IkpGP41eI+EJ3JBglztftRqKzq4ayRsEkk+V9hfUF3zEk6yjF+Ddbr
+#TR28aLOeImHu24oFgDMNAx15qS+afirWjUJvJVxW+hirLoFxx4tdIqdH1x64RRts
+#zB0HbWBz2n6yELo5EjOHcgdbOK+0yCIzkY6UsZ5ZDJKaYaV6AeQq6XSpo7iiE8yd
+#4WG4/84qzLYsjlQtKbygKkula1K/iIPP9FxULY72U9scn7ZncQEGmaeWhZ2JUL1j
+#QT8uTg2wW/YVF1OYLntN5mEq45sJ/SjcVMk60BBB9RpEAnv/gNUUO9N2D94T9Vsg
+#SurUlRveZQFtPcccD5K9AYjQiLfWdMARZQOeYE1K53o2CW+HSxwi4IrabYKjtwCf
+#TsaiuGO15pESSjcAqNlHtBfv2TZ9VRXqO6shdxi4B1odBSYRY/RvruhEHQHTbYVZ
+#N1dfIn2KdKmpBHINnuK8yadeDpzflAzVjww6VrzQ75vQ3+vEV4bnl9TY9r1kDifL
+#QF4WikUY3cOuAI8frjctpyfpK0QG1YOSB7CQDls0gmICYDvOcMuoUc3+p6FxYp/d
+#v7KMxU5ha1pPL1VAWyrAvXZBeTG9cFfJ/cv9TcX4ULoBBA4WANpM77BGygJzMlXH
+#71iFjP/ckqBg0BweA+vkyhxiphsoiPYHMD8Yg2anvS5oUeeL0n5BJtS/Qm2mUgUF
+#guX5UyvfFa5JK4z4D310N5qfi3PD9/N+dBHJ/cuo8ug50X9O4s0gz3gP1VxhpjGm
+#Rryq74Lf4XVaCaP/d2VRU0Kf9aFsXLLxUupCpKsLs1plUHfQJGRFXPQgPb+mXd04
+#6W2JdJI6mmD/zHtsXHxcGdzPHOUEFTVhbsWBrrQ8RyZOKnvtUDw5FeH8QIf+oe2h
+#9HrK04yfhwOazedgwgm9x3oV4VUCocSWX/E8f3jJk6UrTd8JalyE12YZMHCzxHlA
+#dCzCkuYge1FT+Dr/Wu/RNbDxvTa1T2sRoXgFTJU1QhaPy1wX7X4iT5i8GpkgzLQ+
+#VvGGJr3iZk/et9ghy7EHJ8kykOTVqBvgxPaURUjmt4sHo+hrA9ooSyUWuXEkoHvB
+#wpj/jY+H+2qDfz/p8vfd5N9voEMkJza5d455oZonfMwgbOtghaGSJLIRpkN2SBUs
+#4P4C0MqZLQ/uIadGOioUi/aPuB323uBjR+3ucVd5XeLHJErVpmfYOVv51Jlm/R+j
+#jsodVPDgPzvLATRQ6spJB3Gi9c5hROkzn3cY86BuvwDsNcRzQUWW6chRdfUykdPv
+#/kMGk7x5SkWvckoV8RV2g2t5MfM7sY4qm2lSURh6DYwVArrRACIoTIIzUE5t6ALE
+#UMB6U6bEhpxUlp5lGRRqfpJwTicrGFDPGV3THh4sNU4m49ivypU6IfHCgD+CDwyp
+#+/ikVuFv7A3IfGLQZgwpfbah4YNz3L55A3+YAP89dp0wo5lwAtQx7NWUsEU0JmU7
+#WO9MyrR7ckW6pdb8vdo37wNEVVhoFinIgq0u7ruVoRl5UYIiwEdEWh76fS8fqMyd
+#Ask5qWbC78nxkApzJGVoXT7UdFnskfZcRab3JdUIkaMoUsmIFLGHu+gcyTN1nB/E
+#ItysbRhg3L+0O7SmpVP8hnMsEN7dY6mxDiQl8O2CjK+/IwQaCv89ACOitQ2YGj5M
+#3kFyklkKwZUIwUM4QXI3dHVssf1tp7NAw8S6uIaTJswj74fuOieZ/gTrJBBqSlPF
+#mxIi6BxacoRQ8OAnki5awDK096TUMo95MA5lFjgBDm0mAWqkl3yEvXiWE9FSKa2T
+#pNnffv1vMAYQaAJecM33GsOpK0pGxrgYvRXvxSXPnJfWJ1q3Fj3klhkOK7WlLI5W
+#ofKLZwhu6ruAV5gbSdKmSv7eDVmZcBh4uEBu9X2DymYRg0OF7sK3PF3Zehoo7wSy
+#EMfyfslX6oe5skZf3qeydxpNkNJ0TfhASrQH2bvif05C5J0sUUBl5CsaGzMCzocB
+#k6vRhtoYVv2BCm+YP4NU/KbDM4Xyi7YNK+WA5zqQxMNQpX1q7HLAv6dA8QYFFJOc
+#S/zeM3qhaRm8he7JpQFVrUy1GuAas01yKhANPEj7qK4GW73wxCxQ4OOfz37hCYPX
+#8TQw2GnF6M3hkaxQUKxa9ZaDIzhao5Gf0qKzcrukI2DTpLqHtP9Qw6tHZ3VhEmPi
+#Ozt1/LKySqliR/WBClYggrcgYSUAPYgYMnrBACZ1laltNVg1W8bfygGJOAz2alH7
+#iBTOvdq0IYA/zGmCaeR4ic7B3qNsv17gvZqybHV44ZDQPqR6/Zw8UYFhocNu1CxR
+#49KfqejrcZXQWdC+I5AFzYV35/hEqOK/+NbqHVVY0Sy9Ibfqi5mo2QgGRx6IKE9b
+#+DrP8BINXIgut+xbRBDbuOCcZyzlJPV8XzGyD0juIJt1nnd1PXPOVzYYdsQXW2z/
+#fRgKJcqWpAAkcdg6SkGV5yau5zp8ZUDZWL1DudHlJbIeykwsrQHyjAia4BPTbiFp
+#8kSZquvjKDtdocxs/Hwe9/uciIB9qC5BmtrUq0zn5SuJro/OOCkplXmdQlNRKVlo
+#XbFaXtM0PNOXw5gdfj2eUnYLyuUaHvdXSjbfkJeNcBtk0ujH53XeRqvpb8xt1iB5
+#oBNuxwcGsIg5yxx7nCX0d+iHRDHwrznUYfWxg7EKNYLRihtrNKs3iZzeEgK5r8Ew
+#z/rlmL6zCpXd7Cw/qiW/fgqCINGfFXI6lE2n/Qmvjr3uIbfxQvtfuLOStrOIGUAL
+#xIaf7AUZCz1oAOgury9g3H6l7s+GWR0isb3P8OXK7c31s/xRtxHC/KHNEsAZo/eh
+#h6SDQEsXMwDkVY8lv8fWK2Mo4BD/Zatei8AIOgVrJO7aGDzLp2v3vtiE2vdG2rnb
+#JFDiL7pTOrPOb3PxOHbSIsWlRsGmp+zY5XdJn6HkyxzYa9ln4I/Pakdk03+LTeZv
+#qMWLudw0QZC1duYyc+ufsbtuM4CqSWI7W8kEx7FAL9bzYkattoUO2d/aMKdobIO8
+#W3+4Qw4PsIxMsmn7fBdj0PIFkRtcHIr5d7UvqzJ8uuWDTO0XEiDldkfz4ZWJhJpP
+#fv4S/xPva6KSH41sJCWHjRurosvAzX2rhrYiiS0fdNS3Y1v2vvmLcM4wsT1Ble6V
+#UMPq4yhrKjXOscnwZI/0yvPrvQ9c9HzUdVtEzobPoIMmUgnwm6h4ugNE3gewi48l
+#hlvhaMhfOp5LscB4a1HmIq05GAWy3Qm0o6pl2VDZyBC6dk6D+mJDon7YTAtMI6Dy
+#nJC3A6Bk82nwsK6LepuNSXax4pLWNvoZGcZyQSFVdZTG+5+JSTIdMfWIJ4E/R4+W
+#A8iQyEoh/V5ViurU0pJCOI0H8ARmIofwjiq4Fqim2lLde0RlBsIxri3vCH+8HWsy
+#O704MhecGkfncyMqqVwlExIp//cTpWU+eq4nZAVdp0pCZNYGWmlsDg1bQ2IUuExH
+#QLs1GCmhNPM1CRx1SqsF2ExUvhQtXL0i5NJlVE1dcCJLqE0z+elqqRmZQxmY/1h/
+#tj1HYparj5vW+G8P+WxmN3HkAFrwtWuvBhBn33vxlSTmht5RzU1exGsVGUfZAdyX
+#qXFawgTgfKdWvzpQC2f9yNYqCZgQqBpLTfjpUmeZNvE2xUCAg2AF8gy6yHB6bT19
+#5HSe/VtIRCNRzCfGoyStCl0iYU93ywrHFVQcz6PLTKE5mvvpvuJFWKINKneMriRu
+#2YxpZvrfZlX/xOMAaiguMrO1FGBqqYo6C+UUjErI8rSqU/u32C1TLurxJkXGwva8
+#ET9mkY5jzOnSrsldKUap9kPng4v7EJ6mgYNU6VUXbI8LOHQDRmnUo2ewX7+fhP4V
+#zc12Ysvlp6SJAOQQLS3txGuW3jIcxXkDcZRVL0N5WKBEgY/8zAFGAu6mfs9hUfXY
+#Q1n/cq1ZWDmXG2E8ZH/JHQ3nODXH+aiHSOYQJDsuDAe+ecqsgFWQcQnnJPT1YQsM
+#fKEP/8WAkgnoW+SPlZVHQdAhwtCguEcqGimwfG7iO7tCHfuf5gB/tMUUQQWjD2Al
+#6YOO2HHjm4YFmch7kvrQkx9kT7mT6H30RuWNVGpZpQYGxFrsLruuju7Wjx9zUHFC
+#4NkwoofFDI6pk9fv2siTGzM012lFxPgds1HsVy9CATUEnEVNbtDy+i8DJEBJnaLS
+#7P8bI3t+o+ft7wJtiYqjrsUPKkBac6rT2PQQFXeM/wAAAAAAAAAAAAAAAAAAAAAA
+#AAAAAAAAAAAAAAACCAkSGiEqLw==
 #-----END ML-DSA-87 SIGNATURE-----
 #-----BEGIN SIGNATURE-----
-#MGUCMQDZbWBE+lcjDZBpiCA2kc5SxfjRbZaNifXU69Cce590dv7Nohfz1fVIDDYG
-#ER/3W50CMGcKxZXg5WjHeuPxDSPbjhAmqtR3F1Erp5ESj4xbA4jb7Ll/qSRz9Q0G
-#evRNBMY2wA==
+#MGUCMBQjOyCbqe4yAvvqHOh/blkS/wATQSikghi0luKph+6eaRn50Kn4YDV46prp
+#gUu5+wIxAKhxKa4akUPhXaR+neSzE05oh5Ajtzdpa11c8qNvXA92UOtCY6b1fPUg
+#A7OwIbQUwA==
 #-----END SIGNATURE-----
