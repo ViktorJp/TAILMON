@@ -12,7 +12,7 @@
 # should it happen to go down. Many thanks to: @jksmurf, @ColinTaylor, @Aiadi, and @kuki68ster for all their help, input
 # and original testing of this script!
 #
-# Last Modified: 2026-Sep-16
+# Last Modified: 2027-Jan-01
 ######################################################################################
 
 #Preferred standard router binaries path
@@ -100,6 +100,32 @@ doScriptUpdateFromAMTM=true
 # -------------------------------------------------------------------------------------------------------------------------
 # FUNCTIONS BEGIN
 # -------------------------------------------------------------------------------------------------------------------------
+
+# -------------------------------------------------------------------------------------------------------------------------
+# blackwhite clears all color variables to display TAILMON in monochrome mode
+
+blackwhite()
+{
+  CBlack=""
+  InvBlack=""
+  CRed=""
+  InvRed=""
+  CGreen=""
+  InvGreen=""
+  CDkGray=""
+  InvDkGray=""
+  InvLtGray=""
+  CYellow=""
+  InvYellow=""
+  CBlue=""
+  InvBlue=""
+  CMagenta=""
+  CCyan=""
+  InvCyan=""
+  CWhite=""
+  InvWhite=""
+  CClear=""
+}
 
 # -------------------------------------------------------------------------------------------------------------------------
 # LogoNM is a function that displays the BACKUPMON script name in a cool ASCII font without menu options
@@ -203,6 +229,29 @@ spinner()
   printf "\r"
 }
 
+# -------------------------------------------------------------------------------------------------------------------------
+# downloadtailmon safely replaces the installed TAILMON script with the latest from the given branch (main or develop).
+# It downloads to a temporary file in the same folder, and only swaps it in once the download has completed and passes
+# a syntax check. On any failure the installed script is left untouched, and a non-zero value is returned.
+
+downloadtailmon()
+{
+  local dlbranch="$1"
+  local dltemp="${apppath}.tmp.$$"
+
+  if curl --silent --retry 3 --connect-timeout 3 --max-time 30 --retry-delay 1 --retry-all-errors --fail "https://raw.githubusercontent.com/ViktorJp/TAILMON/${dlbranch}/tailmon.sh" -o "$dltemp" &&
+     head -n 1 "$dltemp" | grep -q '^#!/bin/sh' &&
+     sh -n "$dltemp" >/dev/null 2>&1 &&
+     chmod 755 "$dltemp" &&
+     mv -f "$dltemp" "$apppath"
+  then
+    return 0
+  fi
+
+  rm -f "$dltemp"
+  return 1
+}
+
 ##-------------------------------------------##
 ## Borrwed from ExtremeFiretop [2026-Apr-11] ##
 ##-------------------------------------------##
@@ -221,7 +270,7 @@ ScriptUpdateFromAMTM()
     # Force a TAILMON download and update
     echo ""
     echo -e "${InvGreen} ${CClear} Downloading latest ${CGreen}TAILMON${CClear}... Please stand by while we add even more Tailscale goodness..."
-    curl --silent --retry 3 "https://raw.githubusercontent.com/ViktorJp/TAILMON/main/tailmon.sh" -o "/jffs/scripts/tailmon.sh" && chmod 755 "/jffs/scripts/tailmon.sh"
+    downloadtailmon main
     DLsuccess=$?
     if [ "$DLsuccess" -eq 0 ]; then
       echo -e "${InvGreen} ${CClear} TAILMON Download/Update Success."
@@ -758,7 +807,12 @@ installts()
             applykernelmode
             ;;
           Custom)
+            # applycustommode sets up the service script and firewall-start entry, but also
+            # resets customcmdline. Restore it, then apply the saved PRECMD/ARGS/PREARGS.
+            savedcmdline="$customcmdline"
             applycustommode
+            customcmdline="$savedcmdline"
+            applycustomchanges
             ;;
           *)
             echo -e "${CRed}ERROR: Unknown operating mode: $tsoperatingmode${CClear}"
@@ -1280,8 +1334,8 @@ autoupdate()
         curl --silent --retry 3 --connect-timeout 3 --max-time 6 --retry-delay 1 --retry-all-errors --fail "https://raw.githubusercontent.com/ViktorJp/TAILMON/main/version.txt" -o "/jffs/addons/tailmon.d/version.txt"
       fi
 
+      officialverchk=$? # Must directly follow the download block to capture its exit status
       sleep 1
-      officialverchk=$?
       if [ $officialverchk -ne 0 ]
         then
         printf "\33[2K\r"
@@ -1314,15 +1368,15 @@ autoupdate()
           if [ "$track" = "1" ]
             then
             printf "${CGreen}\r[Downloading New TAILMON BETA v$serverver]\n"
-            curl --silent --retry 3 --connect-timeout 3 --max-time 5 --retry-delay 1 --retry-all-errors --fail "https://raw.githubusercontent.com/ViktorJp/TAILMON/develop/tailmon.sh" -o "/jffs/scripts/tailmon.sh" && chmod 755 "/jffs/scripts/tailmon.sh"
+            downloadtailmon develop
           else
             printf "${CGreen}\r[Downloading New TAILMON STABLE v$serverver]\n"
-            curl --silent --retry 3 --connect-timeout 3 --max-time 5 --retry-delay 1 --retry-all-errors --fail "https://raw.githubusercontent.com/ViktorJp/TAILMON/main/tailmon.sh" -o "/jffs/scripts/tailmon.sh" && chmod 755 "/jffs/scripts/tailmon.sh"
+            downloadtailmon main
           fi
 
+          officialver=$? # Must directly follow the download block to capture its exit status
           echo -e "${CClear}"
           sleep 1
-          officialver=$?
           if [ $officialver -ne 0 ]
             then
               printf "\33[2K\r"
@@ -3652,13 +3706,20 @@ vupdate()
           [Yy])
             echo ""
             echo -e "\nDownloading TAILMON ${CGreen}STABLE${CClear}"
-            curl --silent --retry 3 --connect-timeout 3 --max-time 5 --retry-delay 1 --retry-all-errors --fail "https://raw.githubusercontent.com/ViktorJp/TAILMON/main/tailmon.sh" -o "/jffs/scripts/tailmon.sh" && chmod 755 "/jffs/scripts/tailmon.sh"
-            echo ""
-            echo -e "Download successful!${CClear}"
-            echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON update successfully downloaded and installed." >> $logfile
-            echo ""
-            read -rsp $'Press any key to restart TAILMON...\n' -n1 key
-            exec /jffs/scripts/tailmon.sh -setup
+            if downloadtailmon main; then
+              echo ""
+              echo -e "Download successful!${CClear}"
+              echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON update successfully downloaded and installed." >> $logfile
+              echo ""
+              read -rsp $'Press any key to restart TAILMON...\n' -n1 key
+              exec /jffs/scripts/tailmon.sh -setup
+            else
+              echo ""
+              echo -e "${CRed}Download failed! Your current version has not been changed.${CClear}"
+              echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: TAILMON update could not be downloaded. Current version was left unchanged." >> $logfile
+              echo ""
+              read -rsp $'Press any key to continue...\n' -n1 key
+            fi
             ;;
 
           [Nn])
@@ -3696,13 +3757,20 @@ vupdate()
           [Yy])
             echo ""
             echo -e "\nDownloading TAILMON ${CGreen}STABLE${CClear}"
-            curl --silent --retry 3 --connect-timeout 3 --max-time 5 --retry-delay 1 --retry-all-errors --fail "https://raw.githubusercontent.com/ViktorJp/TAILMON/main/tailmon.sh" -o "/jffs/scripts/tailmon.sh" && chmod 755 "/jffs/scripts/tailmon.sh"
-            echo ""
-            echo -e "Download successful!${CClear}"
-            echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON update successfully downloaded and installed." >> $logfile
-            echo ""
-            read -rsp $'Press any key to restart TAILMON...\n' -n1 key
-            exec /jffs/scripts/tailmon.sh -setup
+            if downloadtailmon main; then
+              echo ""
+              echo -e "Download successful!${CClear}"
+              echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON update successfully downloaded and installed." >> $logfile
+              echo ""
+              read -rsp $'Press any key to restart TAILMON...\n' -n1 key
+              exec /jffs/scripts/tailmon.sh -setup
+            else
+              echo ""
+              echo -e "${CRed}Download failed! Your current version has not been changed.${CClear}"
+              echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: TAILMON update could not be downloaded. Current version was left unchanged." >> $logfile
+              echo ""
+              read -rsp $'Press any key to continue...\n' -n1 key
+            fi
             ;;
 
           [Nn])
@@ -3743,13 +3811,20 @@ vupdate()
             [Yy])
               echo ""
               echo -e "\nDownloading TAILMON ${CGreen}BETA${CClear}"
-              curl --silent --retry 3 --connect-timeout 3 --max-time 5 --retry-delay 1 --retry-all-errors --fail "https://raw.githubusercontent.com/ViktorJp/TAILMON/develop/tailmon.sh" -o "/jffs/scripts/tailmon.sh" && chmod 755 "/jffs/scripts/tailmon.sh"
-              echo ""
-              echo -e "Download successful!${CClear}"
-              echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON BETA update successfully downloaded and installed." >> $logfile
-              echo ""
-              read -rsp $'Press any key to restart TAILMON...\n' -n1 key
-              exec /jffs/scripts/tailmon.sh -setup
+              if downloadtailmon develop; then
+                echo ""
+                echo -e "Download successful!${CClear}"
+                echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON BETA update successfully downloaded and installed." >> $logfile
+                echo ""
+                read -rsp $'Press any key to restart TAILMON...\n' -n1 key
+                exec /jffs/scripts/tailmon.sh -setup
+              else
+                echo ""
+                echo -e "${CRed}Download failed! Your current version has not been changed.${CClear}"
+                echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: TAILMON BETA update could not be downloaded. Current version was left unchanged." >> $logfile
+                echo ""
+                read -rsp $'Press any key to continue...\n' -n1 key
+              fi
               ;;
 
             [Nn])
@@ -3788,13 +3863,20 @@ vupdate()
             [Yy])
               echo ""
               echo -e "\nDownloading TAILMON ${CGreen}BETA${CClear}"
-              curl --silent --retry 3 --connect-timeout 3 --max-time 5 --retry-delay 1 --retry-all-errors --fail "https://raw.githubusercontent.com/ViktorJp/TAILMON/develop/tailmon.sh" -o "/jffs/scripts/tailmon.sh" && chmod 755 "/jffs/scripts/tailmon.sh"
-              echo ""
-              echo -e "Download successful!${CClear}"
-              echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON BETA update successfully downloaded and installed." >> $logfile
-              echo ""
-              read -rsp $'Press any key to restart TAILMON...\n' -n1 key
-              exec /jffs/scripts/tailmon.sh -setup
+              if downloadtailmon develop; then
+                echo ""
+                echo -e "Download successful!${CClear}"
+                echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON BETA update successfully downloaded and installed." >> $logfile
+                echo ""
+                read -rsp $'Press any key to restart TAILMON...\n' -n1 key
+                exec /jffs/scripts/tailmon.sh -setup
+              else
+                echo ""
+                echo -e "${CRed}Download failed! Your current version has not been changed.${CClear}"
+                echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: TAILMON BETA update could not be downloaded. Current version was left unchanged." >> $logfile
+                echo ""
+                read -rsp $'Press any key to continue...\n' -n1 key
+              fi
               ;;
 
             [Nn])
@@ -3993,7 +4075,7 @@ trimlogs()
       then
           tail -"$logsize" "$logfile" > "${logfile}.tmp"
           mv "${logfile}.tmp" "$logfile"
-          echo "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) VPNMON-R3[$$] - INFO: Trimmed the log file down to $logsize lines" >> "$logfile"
+          echo "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) TAILMON[$$] - INFO: Trimmed the log file down to $logsize lines" >> "$logfile"
       fi
   fi
 }
@@ -4041,6 +4123,13 @@ saveconfig()
 
 # Remove Maintenance Mode file lock
 rm -f /jffs/addons/tailmon.d/updating.txt >/dev/null 2>&1
+
+# Check to see if a second command is being passed to remove color. This must happen before the
+# update checks, which build notification banners using the color variables
+if [ "$1" == "-bw" ] || [ "$2" == "-bw" ]
+  then
+    blackwhite
+fi
 
 # Check for updates
 updatecheck
@@ -4121,12 +4210,6 @@ if [ "$1" == "-autoupdate" ]
 
     autoupdate
     exit 0
-fi
-
-# Check to see if a second command is being passed to remove color
-if [ "$1" == "-bw" ] || [ "$2" == "-bw" ]
-  then
-    blackwhite
 fi
 
 # Check to see if the -now parameter is being called to bypass the screen timer
