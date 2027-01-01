@@ -1,3 +1,25 @@
+v1.4.3    - (TBA)
+          - PATCH: Added a Beta option for scheduled Tailscale autoupdates. The setting now cycles
+            through Disabled, Current track and Beta. Beta only installs newer versions and never
+            downgrades.
+          - PATCH: Improved the check for new Tailscale versions during autoupdate. If the latest
+            version can't be determined, autoupdate now stops and reports an error.
+          - PATCH: TAILMON updates now download to a temporary file, and are only installed once the
+            download is complete and passes a syntax check. If an update fails, your current version
+            is left untouched. This covers AMTM updates,    scheduled autoupdates and the update menu.
+          - PATCH: Increased the time limit for TAILMON script downloads to 30 seconds per attempt, to
+            help slower connections. AMTM updates, which had no limit, now use the same one.
+          - PATCH: Fixed autoupdate logging and emailing a success message when the TAILMON version
+            check or download had failed.
+          - PATCH: Fixed the update menu always showing "Download successful!", even when the download
+            had failed.
+          - PATCH: Fixed Custom mode settings being replaced with defaults when Tailscale was
+            reinstalled from the setup menu. Your PRECMD, ARGS, PREARGS and custom commandline are now
+            kept.
+          - PATCH: Fixed the -bw switch, which had no effect. TAILMON now displays in monochrome as
+            intended.
+          - PATCH: Fixed log trimming entries being labeled VPNMON-R3 instead of TAILMON.
+
 v1.4.2    - (September 16, 2026)
           - PATCH: After a few reports from the community (aka @jksmurf), apparently a recent change in
             IOS or other 3rd party SSH apps seemed to break the cursor location on the main UI. Huge 
