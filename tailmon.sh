@@ -19,14 +19,12 @@
 export PATH="/sbin:/bin:/usr/sbin:/usr/bin:$PATH"
 unset LD_LIBRARY_PATH
 
-##-------------------------------------##
-## Added by Martinski W. [2026-Apr-13] ##
-##-------------------------------------##
+# Added by Martinski W. [2026-Apr-13]
 [ "$HOME" != "/root" ] && export HOME="/root"
 export SCREENDIR="${HOME}/.screen"
 
 #Static Variables - please do not change
-version="1.4.3"
+version="1.4.5"
 beta=0                                                               # Beta indicator on/off
 track=0                                                              # Stable (0) / Beta (1) Track subscription
 apppath="/jffs/scripts/tailmon.sh"                                   # Static path to the app
@@ -60,6 +58,9 @@ args="--tun=userspace-networking --state=/opt/var/tailscaled.state --statedir=/o
 preargs="nohup"
 routes="$(nvram get lan_ipaddr | cut -d"." -f1-3).0/24"
 customcmdline=""
+tsretrywait=0                                                      # Keep-alive just restarted Tailscale, so the timer runs before the next try
+tsdownmailed=0                                                     # The current Tailscale outage has been emailed
+s06left="none"                                                     # Service settings that the last drift repair couldn't get right
 progresspromptactive=0                                             # Tracks the monitoring prompt line
 laststatustext=""                                                  # Last status text drawn on the prompt line
 lastinputtext=""                                                   # Last input hint text drawn on the prompt line
@@ -230,9 +231,7 @@ spinner()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# downloadtailmon safely replaces the installed TAILMON script with the latest from the given branch (main or develop).
-# It downloads to a temporary file in the same folder, and only swaps it in once the download has completed and passes
-# a syntax check. On any failure the installed script is left untouched, and a non-zero value is returned.
+# downloadtailmon downloads TAILMON from the given branch (main or develop), and only replaces the script if it checks out
 
 downloadtailmon()
 {
@@ -252,9 +251,7 @@ downloadtailmon()
   return 1
 }
 
-##-------------------------------------------##
-## Borrwed from ExtremeFiretop [2026-Apr-11] ##
-##-------------------------------------------##
+# Borrowed from ExtremeFiretop [2026-Apr-11]
 ScriptUpdateFromAMTM()
 {
     if ! "$doScriptUpdateFromAMTM"
@@ -293,8 +290,7 @@ preparebar()
   barchars=$(printf "%*s" "$1" | tr ' ' "$2")
 }
 
-# Read exactly one visible menu command followed by Enter.
-# Normal terminal echo and line editing remain available; pasted multi-character input is ignored.
+# Read exactly one visible menu command followed by Enter; pasted multi-character input is ignored
 readmenucommand()
 {
   key_press=""
@@ -316,16 +312,7 @@ readmenucommand()
   return 1
 }
 
-#---------------------------------------------------------------------------------------#
-# Keep the status and the editable command prompt on the same line. The status text is a
-# fixed-width field (callers zero-pad their numbers to a constant digit width), so timer
-# refreshes can redraw just that field in place at the start of the line without ever
-# reaching into the input area that follows, then restore the cursor, preserving terminal
-# echo, cursor position and backspace editing for whatever the user has typed there.
-#---------------------------------------------------------------------------------------#
-#----------------------------------------#
-# Modified by Martinski W. [2026-Sep-16] #
-#----------------------------------------#
+# Redraws the fixed-width status without touching the input area after it - modified by Martinski W. [2026-Sep-16]
 drawprogressprompt()
 {
   local status_text="$1"
@@ -344,21 +331,13 @@ drawprogressprompt()
   fi
 }
 
-#----------------------------------------------------------------------------------#
-# A complete line was submitted, but it was NOT exactly one-character command.
-# read(1) has moved to the following line, so move back & restore a clean prompt.
-#----------------------------------------------------------------------------------#
-#----------------------------------------#
-# Modified by Martinski W. [2026-Sep-16] #
-#----------------------------------------#
+# Restores a clean prompt after a line that was not exactly one character - modified by Martinski W. [2026-Sep-16]
 resetinvalidprogressinput()
 {
   printf "\e[1A\e[2K\e[G%b %s\e[2D" "$laststatustext" "$lastinputtext"
 }
 
-# Discard characters typed or pasted while an interactive command owned the terminal.
-# This prevents an authentication URL, including an incomplete line with no Enter, from
-# being interpreted later as part of a setup-menu selection.
+# Discard input left over from an interactive command, so that it is not read as a menu selection
 drainpendingttyinput()
 {
   local ttydev discarded_input
@@ -368,17 +347,13 @@ drainpendingttyinput()
     return 0
   fi
 
-  # Read one character at a time so this also clears a partial pasted line that
-  # has not yet received Enter. The final one-second timeout confirms the queue
-  # is empty. BusyBox ash already supports this -n1 form elsewhere in TAILMON.
+  # One character at a time also clears a partial line; the one-second timeout confirms the queue is empty
   while IFS= read -r -n 1 -t 1 discarded_input < "$ttydev"; do
     :
   done
 }
 
-# Monitoring Mode requires the complete Entware Tailscale installation, not just
-# a saved TAILMON configuration. Keep this check centralized so direct, SCREEN,
-# and Setup-menu launch paths all enforce the same requirement.
+# Monitoring Mode requires the complete Tailscale installation; every launch path uses this check
 tailscaleready()
 {
   [ -x "/opt/bin/tailscale" ] &&
@@ -421,9 +396,7 @@ progressbaroverride()
     if [ ! -z $6 ]; then AltNum=$6; else AltNum=$1; fi
 
     if [ "$5" == "Standard" ]; then
-      # Zero-pad the timer and percent to a fixed digit width (based on the configured
-      # timerloop) so the status field is always the same length across redraws. This
-      # keeps the input area that follows it from being disturbed when the timer refreshes.
+      # Zero-pad the timer and percent, so the status keeps its length and never disturbs the input area after it
       tlwidth=${#2}
       AltNumPadded=$(printf "%0${tlwidth}d" "$AltNum")
       progrPadded=$(printf "%03d" "$progr")
@@ -644,8 +617,7 @@ expressinstall()
       expressinstallfail "The Tailscale binary update failed."
     fi
 
-    # Tailscale may update both binaries successfully but return an error because
-    # this Entware service is not managed by systemd or a standard init.d service.
+    # Tailscale can return an error after updating both binaries, as it can't restart an Entware service
     echo ""
     echo -e "${CYellow}WARNING: tailscale update returned an error, but the binary changed from"
     echo -e "v$tsversion_before to v$tsversion_after and was verified successfully.${CClear}"
@@ -785,9 +757,7 @@ installts()
         fi
         echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Tailscale Entware package installed." >> $logfile
 
-        # The Entware package creates a fresh S06tailscaled service script. Apply the
-        # operating mode already selected in TAILMON so package defaults cannot leave
-        # the saved mode and the actual service configuration out of sync.
+        # The Entware package creates a fresh S06tailscaled, so apply the operating mode already selected in TAILMON
         if [ ! -f "/opt/etc/init.d/S06tailscaled" ]; then
           echo ""
           echo -e "${CRed}ERROR: Tailscale service script was not found after installation.${CClear}"
@@ -807,8 +777,7 @@ installts()
             applykernelmode
             ;;
           Custom)
-            # applycustommode sets up the service script and firewall-start entry, but also
-            # resets customcmdline. Restore it, then apply the saved PRECMD/ARGS/PREARGS.
+            # applycustommode resets the custom settings, so restore the user's commandline and apply the saved values
             savedcmdline="$customcmdline"
             applycustommode
             customcmdline="$savedcmdline"
@@ -1157,8 +1126,7 @@ tsup()
         fi
       fi
 
-      # `tailscale up` may leave pasted authentication text/newlines queued on the TTY.
-      # Drain that pending terminal input before returning to the setup menu.
+      # `tailscale up` may leave pasted authentication text queued, so drain it before returning to the menu
       drainpendingttyinput
 
       echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Tailscale Connection started." >> $logfile
@@ -1277,9 +1245,7 @@ booleantoyesno()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# vercompare compares two dotted version strings numerically (ignoring any non-numeric beta suffix,
-# e.g. "5b1" is treated as "5") and echoes "gt", "lt", or "eq" depending on whether $1 is greater
-# than, less than, or equal to $2.
+# vercompare compares version $1 with $2, ignoring any beta suffix, and echoes "gt", "lt", or "eq"
 vercompare()
 {
   awk -v v1="$1" -v v2="$2" 'BEGIN {
@@ -1470,6 +1436,13 @@ autoupdate()
           sleep 1
           tailscale update --yes "$@"
           officialtsver=$?
+          tsinstalledver=$(tailscale version 2>/dev/null | awk 'NR == 1 {print $1}')
+          # Tailscale can return an error after updating both binaries, as it can't restart an Entware service
+          if [ $officialtsver -ne 0 ] && [ -n "$localtsver" ] && [ -n "$tsinstalledver" ] && [ "$tsinstalledver" != "$localtsver" ]
+            then
+              echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - WARNING: Tailscale update returned an error, but the binary changed from v$localtsver to v$tsinstalledver. Continuing." >> $logfile
+              officialtsver=0
+          fi
           if [ $officialtsver -ne 0 ]
             then
               printf "\33[2K\r"
@@ -1482,7 +1455,6 @@ autoupdate()
               exit 1
           fi
           if [ "$updatets" -eq 2 ]; then
-              tsinstalledver=$(tailscale version | awk 'NR == 1 {print $1}')
               if [ "$tsinstalledver" = "$localtsver" ]; then
                   rm -f /jffs/addons/tailmon.d/updating.txt
                   return 0
@@ -1748,9 +1720,7 @@ tsdowngrade()
 # -------------------------------------------------------------------------------------------------------------------------
 # schedulevpnreset lets you enable and set a time for a scheduled daily vpn reset
 
-##----------------------------------------##
-## Modified by Martinski W. [2024-Oct-06] ##
-##----------------------------------------##
+# Modified by Martinski W. [2024-Oct-06]
 scheduleautoupdates()
 {
 
@@ -1805,7 +1775,7 @@ do
           schedule=0
           if [ -f /jffs/scripts/services-start ]
           then
-            sed -i -e '/tailmon.sh/d' /jffs/scripts/services-start
+            sed -i -e '/RunTAILMONcheck/d' /jffs/scripts/services-start
             cru d RunTAILMONcheck
             schedulehrs=1
             schedulemin=0
@@ -1887,24 +1857,22 @@ do
           echo -e "${CGreen}[Modifying SERVICES-START file]..."
           sleep 2
 
-          if [ -f /jffs/scripts/services-start ]
+          if [ ! -s /jffs/scripts/services-start ]
           then
-            if ! grep -q -F "sh /jffs/scripts/tailmon.sh -autoupdate" /jffs/scripts/services-start
-            then
-              echo 'cru a RunTAILMONcheck "'"$schedulemin $schedulehrs * * * sh /jffs/scripts/tailmon.sh -autoupdate"'"' >> /jffs/scripts/services-start
-              cru a RunTAILMONcheck "$schedulemin $schedulehrs * * * sh /jffs/scripts/tailmon.sh -autoupdate"
-            else
-              #delete and re-add if it already exists in case there's a time change
-              sed -i -e '/tailmon.sh/d' /jffs/scripts/services-start
-              cru d RunTAILMONcheck
-              echo 'cru a RunTAILMONcheck "'"$schedulemin $schedulehrs * * * sh /jffs/scripts/tailmon.sh -autoupdate"'"' >> /jffs/scripts/services-start
-              cru a RunTAILMONcheck "$schedulemin $schedulehrs * * * sh /jffs/scripts/tailmon.sh -autoupdate"
-            fi
-          else
-            echo 'cru a RunTAILMONcheck "'"$schedulemin $schedulehrs * * * sh /jffs/scripts/tailmon.sh -autoupdate"'"' >> /jffs/scripts/services-start
+            echo "#!/bin/sh" > /jffs/scripts/services-start
+            echo "" >> /jffs/scripts/services-start
             chmod 755 /jffs/scripts/services-start
-            cru a RunTAILMONcheck "$schedulemin $schedulehrs * * * sh /jffs/scripts/tailmon.sh -autoupdate"
+          elif ! head -n 1 /jffs/scripts/services-start | grep -q '^#!'
+          then
+            # Earlier versions created this file without its first line
+            sed -i '1 i #!/bin/sh' /jffs/scripts/services-start
           fi
+
+          #delete and re-add in case it already exists and there's a time change
+          sed -i -e '/RunTAILMONcheck/d' /jffs/scripts/services-start
+          cru d RunTAILMONcheck
+          echo 'cru a RunTAILMONcheck "'"$schedulemin $schedulehrs * * * sh /jffs/scripts/tailmon.sh -autoupdate"'"' >> /jffs/scripts/services-start
+          cru a RunTAILMONcheck "$schedulemin $schedulehrs * * * sh /jffs/scripts/tailmon.sh -autoupdate"
 
           echo
           echo -e "${CGreen}[Modifying CRON jobs]..."
@@ -1924,9 +1892,7 @@ do
 done
 }
 
-##-------------------------------------##
-## Added by Martinski W. [2024-Oct-06] ##
-##-------------------------------------##
+# Added by Martinski W. [2024-Oct-06]
 _ValidateCronJobHour_()
 {
    if [ $# -eq 0 ] || [ -z "$1" ] ; then return 1 ; fi
@@ -1943,9 +1909,7 @@ _ValidateCronJobMinute_()
     then return 0 ; else return 1 ; fi
 }
 
-##-------------------------------------##
-## Added by Martinski W. [2024-Oct-05] ##
-##-------------------------------------##
+# Added by Martinski W. [2024-Oct-05]
 _SetLAN_HostName_()
 {
    [ -z "${LAN_HostName:+xSETx}" ] && \
@@ -1978,21 +1942,25 @@ while true; do
   echo ""
   read -p 'Enable Reboot Protection? (0=No, 1=Yes, e=Exit): ' autostart1
 
-  if [ "$autostart1" == "" ] || [ -z "$autostart1" ]; then autostart=0; else autostart="$autostart1"; fi # Using default value on enter keypress
+  case "$autostart1" in
+    0|"") autostart=0 ;; # Using default value on enter keypress
+    1) autostart=1 ;;
+    [Ee]) timer=$timerloop; break ;;
+    *) continue ;;
+  esac
 
   if [ "$autostart" == "0" ]; then
 
     if [ -f /jffs/scripts/post-mount ]; then
-      sed -i -e '/tailmon.sh/d' /jffs/scripts/post-mount
-      autostart=0
+      sed -i -e '/tailmon.sh -screen/d' /jffs/scripts/post-mount
       echo ""
       echo -e "${CGreen}[Modifying POST-MOUNT file]..."
-      echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Reboot Protection Disabled" >> $logfile
-      saveconfig
-      sleep 1
-      timer=$timerloop
-      break
     fi
+    echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Reboot Protection Disabled" >> $logfile
+    saveconfig
+    sleep 1
+    timer=$timerloop
+    break
 
   elif [ "$autostart" == "1" ]; then
 
@@ -2029,13 +1997,6 @@ while true; do
       break
     fi
 
-  elif [ "$autostart" == "e" ]; then
-  timer=$timerloop
-  break
-
-  else
-    autostart=0
-    saveconfig
   fi
 
 done
@@ -2152,7 +2113,7 @@ while true; do
       read -p "Enter new ARGS= " EnterNewArgs
       tsoperatingmode="Custom"
       args=$EnterNewArgs
-      args_regexp="$(printf '%s' "$args" | sed -e 's/[]\/$*.^|[]/\\&/g' | sed ':a;N;$!ba;s,\n,\\n,g')"
+      args_regexp="$(s06escape "$args")"
       sed -i "s/^ARGS=.*/ARGS=\"$args_regexp\"/" "/opt/etc/init.d/S06tailscaled"
       saveconfig
       timer=$timerloop
@@ -2167,7 +2128,7 @@ while true; do
       read -p "Enter new PREARGS= " EnterNewPreArgs
       tsoperatingmode="Custom"
       preargs=$EnterNewPreArgs
-      preargs_regexp="$(printf '%s' "$preargs" | sed -e 's/[]\/$*.^|[]/\\&/g' | sed ':a;N;$!ba;s,\n,\\n,g')"
+      preargs_regexp="$(s06escape "$preargs")"
       sed -i "s/^PREARGS=.*/PREARGS=\"$preargs_regexp\"/" "/opt/etc/init.d/S06tailscaled"
       saveconfig
       timer=$timerloop
@@ -2183,16 +2144,15 @@ while true; do
       read -p "Enter new PRECMD= " EnterNewPreCmd
       tsoperatingmode="Custom"
       precmd=$EnterNewPreCmd
-      precmd_regexp="$(printf '%s' "$precmd" | sed -e 's/[]\/$*.^|[]/\\&/g' | sed ':a;N;$!ba;s,\n,\\n,g')"
+      precmd_regexp="$(s06escape "$precmd")"
 
       if ! grep -q -F "PRECMD=" /opt/etc/init.d/S06tailscaled; then
-        sed '5 i PRECMD=\"'"$precmd_regexp"'\"' /opt/etc/init.d/S06tailscaled > /opt/etc/init.d/S06tailscaled2
+        sed '5 i PRECMD=\"\"' /opt/etc/init.d/S06tailscaled > /opt/etc/init.d/S06tailscaled2
         rm -f /opt/etc/init.d/S06tailscaled
         mv /opt/etc/init.d/S06tailscaled2 /opt/etc/init.d/S06tailscaled
         chmod 755 /opt/etc/init.d/S06tailscaled
-      else
-        sed -i "s/^PRECMD=.*/PRECMD=\"$precmd_regexp\"/" "/opt/etc/init.d/S06tailscaled"
       fi
+      sed -i "s/^PRECMD=.*/PRECMD=\"$precmd_regexp\"/" "/opt/etc/init.d/S06tailscaled"
 
       saveconfig
       timer=$timerloop
@@ -2305,18 +2265,24 @@ while true; do
     ;;
 
     3)
-      if [ "$tsoperatingmode" != "Custom" ]; then restartts=1; fi
-      echo -e "\n${CGreen}[Custom Operating Mode Selected]"
-      sleep 1
-      tsoperatingmode="Custom"
-      precmd="modprobe tun"
-      args="--state=/opt/var/tailscaled.state --statedir=/opt/var/lib/tailscale"
-      preargs="nohup"
-      if [ $exitnode -eq 1 ]; then exitnodecmd="--advertise-exit-node "; else exitnodecmd=""; fi
-      if [ $advroutes -eq 1 ]; then advroutescmd="--advertise-routes=$routes"; else advroutescmd=""; fi
-      customcmdline="$exitnodecmd$advroutescmd"
-      saveconfig
-      timer=$timerloop
+      if [ "$tsoperatingmode" == "Custom" ]; then
+        # The user's own custom settings are already in use, so leave them alone
+        echo -e "\n${CGreen}[Custom Operating Mode Already Selected - Keeping Current Custom Settings]"
+        sleep 1
+      else
+        restartts=1
+        echo -e "\n${CGreen}[Custom Operating Mode Selected]"
+        sleep 1
+        tsoperatingmode="Custom"
+        precmd="modprobe tun"
+        args="--state=/opt/var/tailscaled.state --statedir=/opt/var/lib/tailscale"
+        preargs="nohup"
+        if [ $exitnode -eq 1 ]; then exitnodecmd="--advertise-exit-node "; else exitnodecmd=""; fi
+        if [ $advroutes -eq 1 ]; then advroutescmd="--advertise-routes=$routes"; else advroutescmd=""; fi
+        customcmdline="$exitnodecmd$advroutescmd"
+        saveconfig
+        timer=$timerloop
+      fi
     ;;
 
     *)
@@ -2481,24 +2447,59 @@ applycustommode()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
+# shellescape escapes a value, so that it reads back unchanged from between double quotes in a shell file
+
+shellescape()
+{
+  printf '%s' "$1" | sed -e 's/[\\"$`]/\\&/g'
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# s06escape escapes a value in the same way, and for the sed command that writes it to S06tailscaled
+
+s06escape()
+{
+  shellescape "$1" | sed -e 's/[\\/&]/\\&/g'
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# s06setting prints one setting from S06tailscaled, without its quotes
+
+s06setting()
+{
+  sed -n "/^$1=/{s/^$1=//;s/^\"//;s/\"\$//;p;}" /opt/etc/init.d/S06tailscaled 2>/dev/null
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# s06state prints the settings to compare in each mode (Entware's own file already has the Kernel mode ARGS)
+
+s06state()
+{
+  case "$tsoperatingmode" in
+    Kernel) echo "$(s06setting ARGS)|$(s06setting PRECMD)" ;;
+    Custom) echo "$(s06setting ARGS)|$(s06setting PRECMD)|$(s06setting PREARGS)" ;;
+    *) s06setting ARGS ;;
+  esac
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
 # applycustomchanges applies the custom settings for the Custom operating mode that may have been changed by the user
 
 applycustomchanges()
 {
-  precmd_regexp="$(printf '%s' "$precmd" | sed -e 's/[]\/$*.^|[]/\\&/g' | sed ':a;N;$!ba;s,\n,\\n,g')"
+  precmd_regexp="$(s06escape "$precmd")"
   if ! grep -q -F "PRECMD=" /opt/etc/init.d/S06tailscaled; then
-    sed '5 i PRECMD=\"'"$precmd_regexp"'\"' /opt/etc/init.d/S06tailscaled > /opt/etc/init.d/S06tailscaled2
+    sed '5 i PRECMD=\"\"' /opt/etc/init.d/S06tailscaled > /opt/etc/init.d/S06tailscaled2
     rm -f /opt/etc/init.d/S06tailscaled
     mv /opt/etc/init.d/S06tailscaled2 /opt/etc/init.d/S06tailscaled
     chmod 755 /opt/etc/init.d/S06tailscaled
-  else
-    sed -i "s/^PRECMD=.*/PRECMD=\"$precmd_regexp\"/" "/opt/etc/init.d/S06tailscaled"
   fi
+  sed -i "s/^PRECMD=.*/PRECMD=\"$precmd_regexp\"/" "/opt/etc/init.d/S06tailscaled"
 
-  args_regexp="$(printf '%s' "$args" | sed -e 's/[]\/$*.^|[]/\\&/g' | sed ':a;N;$!ba;s,\n,\\n,g')"
+  args_regexp="$(s06escape "$args")"
   sed -i "s/^ARGS=.*/ARGS=\"$args_regexp\"/" "/opt/etc/init.d/S06tailscaled"
 
-  preargs_regexp="$(printf '%s' "$preargs" | sed -e 's/[]\/$*.^|[]/\\&/g' | sed ':a;N;$!ba;s,\n,\\n,g')"
+  preargs_regexp="$(s06escape "$preargs")"
   sed -i "s/^PREARGS=.*/PREARGS=\"$preargs_regexp\"/" "/opt/etc/init.d/S06tailscaled"
 
   saveconfig
@@ -2794,7 +2795,7 @@ while true; do
       1) if [ "$amtmemailsuccess" == "0" ]; then amtmemailsuccess=1; amtmemailsuccessdisp="${CGreen}Y${CCyan}"; elif [ "$amtmemailsuccess" == "1" ]; then amtmemailsuccess=0; amtmemailsuccessdisp="${CRed}N${CCyan}"; saveconfig; fi;;
       2) if [ "$amtmemailfailure" == "0" ]; then amtmemailfailure=1; amtmemailfailuredisp="${CGreen}Y${CCyan}"; elif [ "$amtmemailfailure" == "1" ]; then amtmemailfailure=0; amtmemailfailuredisp="${CRed}N${CCyan}"; saveconfig; fi;;
       [Tt])
-         if [ -f "$CUSTOM_EMAIL_LIBFile" ]
+         if _ValidCEMLibrary_ "$CUSTOM_EMAIL_LIBFile"
            then
            . "$CUSTOM_EMAIL_LIBFile"
 
@@ -2856,18 +2857,19 @@ done
 
 # -------------------------------------------------------------------------------------------------------------------------
 
-########################################################################
-# AMTM Email Notification Functionality generously donated by @Martinski!
-#
-# Creation Date: 2020-Jun-11 [Martinski W.]
-# Last Modified: 2024-Feb-07 [Martinski W.]
-# Modified for TAILMON Purposes [Viktor Jaep]
-########################################################################
+# AMTM Email Notification Functionality generously donated by @Martinski! Modified for TAILMON Purposes [Viktor Jaep]
+# Creation Date: 2020-Jun-11 [Martinski W.], Last Modified: 2024-Feb-07 [Martinski W.]
 
-#-----------------------------------------------------------#
+# Checks that file $1 is the email library; loading anything else, such as a web page, could end this script
+_ValidCEMLibrary_()
+{
+   [ -s "$1" ] && grep -q 'CEM_LIB_VERSION' "$1" && sh -n "$1" 2>/dev/null
+}
+
+# Installs or updates the shared email library ($1 = install or update)
 _DownloadCEMLibraryFile_()
 {
-   local msgStr  retCode
+   local msgStr  retCode  cemtmp
    case "$1" in
         update) msgStr="Updating" ;;
        install) msgStr="Installing" ;;
@@ -2879,11 +2881,13 @@ _DownloadCEMLibraryFile_()
    echo -e "$(date +'%b %d %Y %X') $(nvram get lan_hostname) TAILMON[$$] - INFO: ${msgStr} the shared AMTM email library script file to support email notifications..." >> $logfile
 
    mkdir -m 755 -p "$CUSTOM_EMAIL_LIBDir"
-   curl -kLSs --retry 3 --retry-delay 5 --retry-connrefused \
-   "${CEM_LIB_URL}/$CUSTOM_EMAIL_LIBName" -o "$CUSTOM_EMAIL_LIBFile"
+   # Download beside the library and check it, so a failed or wrong download never replaces a good copy
+   cemtmp="${CUSTOM_EMAIL_LIBFile}.tmp.$$"
+   curl -LSs --fail --retry 3 --retry-delay 5 --retry-connrefused \
+   "${CEM_LIB_URL}/$CUSTOM_EMAIL_LIBName" -o "$cemtmp"
    curlCode="$?"
 
-   if [ "$curlCode" -eq 0 ] && [ -f "$CUSTOM_EMAIL_LIBFile" ]
+   if [ "$curlCode" -eq 0 ] && _ValidCEMLibrary_ "$cemtmp" && mv -f "$cemtmp" "$CUSTOM_EMAIL_LIBFile"
    then
        retCode=0
        chmod 755 "$CUSTOM_EMAIL_LIBFile"
@@ -2891,19 +2895,15 @@ _DownloadCEMLibraryFile_()
        #printf "\nDone.\n"
    else
        retCode=1
+       rm -f "$cemtmp"
        printf "\33[2K\r"
        printf "${CRed}\r[ERROR: Unable to download the shared library script file ($CUSTOM_EMAIL_LIBName).]${CClear}"
-       echo -e "$(date +'%b %d %Y %X') $(nvram get lan_hostname) TAILMON[$$] - **ERROR**: Unable to download the shared AMTM email library script file [$CUSTOM_EMAIL_LIBName]." >> $logfile
+       echo -e "$(date +'%b %d %Y %X') $(nvram get lan_hostname) TAILMON[$$] - **ERROR**: Unable to download the shared AMTM email library script file [$CUSTOM_EMAIL_LIBName] (curl exit code $curlCode), or the file received was not valid. Any existing copy was kept." >> $logfile
    fi
    return "$retCode"
 }
 
-#-----------------------------------------------------------#
-# ARG1: The email name/alias to be used as "FROM_NAME"
-# ARG2: The email Subject string.
-# ARG3: Full path of file containing the email Body text.
-# ARG4: The email Body Title string [OPTIONAL].
-#-----------------------------------------------------------#
+# $1 = FROM_NAME alias, $2 = subject, $3 = full path of the file with the body text, $4 = body title (optional)
 _SendEMailNotification_()
 {
 
@@ -2949,10 +2949,7 @@ _SendEMailNotification_()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# sendmessage is a function that sends an AMTM email based on activity within TAILMON
-# $1 = Success/Failure 0/1
-# $2 = Component
-# $3 = VPN Slot
+# sendmessage sends an AMTM email: $1 = 0 success/1 failure, $2 = event, $3 = old version, $4 = new version, $5 = direction
 
 sendmessage()
 {
@@ -2963,7 +2960,7 @@ if [ "$amtmemailsuccess" == "0" ] && [ "$amtmemailfailure" == "0" ]; then
 fi
 
   #Load, install or update the shared AMTM Email integration library
-  if [ -f "$CUSTOM_EMAIL_LIBFile" ]
+  if _ValidCEMLibrary_ "$CUSTOM_EMAIL_LIBFile"
   then
     . "$CUSTOM_EMAIL_LIBFile"
 
@@ -3510,6 +3507,11 @@ vconfig()
         fi
     fi
 
+    # Earlier versions could save the letter e here, so go by what is in post-mount
+    case "$autostart" in
+      0|1) ;;
+      *) if grep -q -F "tailmon.sh -screen" /jffs/scripts/post-mount 2>/dev/null; then autostart=1; else autostart=0; fi ;;
+    esac
     if [ $autostart -eq 0 ]; then
       autostartdisp="Disabled"
     elif [ $autostart -eq 1 ]; then
@@ -3906,6 +3908,8 @@ vupdate()
 updatecheck()
 {
 
+  UpdateNotify=0
+
   # Download the latest version file from the source repository
   curl --silent --retry 3 --connect-timeout 3 --max-time 6 --retry-delay 1 --retry-all-errors --fail "https://raw.githubusercontent.com/ViktorJp/TAILMON/main/version.txt" -o "/jffs/addons/tailmon.d/version.txt"
 
@@ -3917,7 +3921,7 @@ updatecheck()
       # Compare the new version with the old version and log it
       if [ "$beta" == "1" ]; then   # Check if Dev/Beta Mode is enabled and disable notification message
         UpdateNotify=0
-      elif [ "$DLversion" != "$version" ]; then
+      elif [ -n "$DLversion" ] && [ "$DLversion" != "$version" ]; then
         DLversionPF=$(printf "%-8s" $DLversion)
         versionPF=$(printf "%-8s" $version)
         UpdateNotify="${InvYellow} ${InvDkGray}${CWhite} Stable Track Update available: v$versionPF -> v$DLversionPF                                                        ${CClear}"
@@ -3933,6 +3937,8 @@ updatecheck()
 betacheck()
 {
 
+  BUpdateNotify=0
+
   # Download the latest version file from the source repository
   curl --silent --retry 3 --connect-timeout 3 --max-time 6 --retry-delay 1 --retry-all-errors --fail "https://raw.githubusercontent.com/ViktorJp/TAILMON/develop/version.txt" -o "/jffs/addons/tailmon.d/beta.txt"
 
@@ -3944,7 +3950,7 @@ betacheck()
       # Compare the new version with the old version and log it
       if [ "$beta" == "1" ]; then   # Check if Dev/Beta Mode is enabled and disable notification message
         BUpdateNotify=0
-      elif [ "$Bversion" != "$version" ]; then
+      elif [ -n "$Bversion" ] && [ "$Bversion" != "$version" ]; then
         BversionPF=$(printf "%-8s" $Bversion)
         versionPF=$(printf "%-8s" $version)
         BUpdateNotify="${InvYellow} ${InvDkGray}${CWhite} Beta Track Update available: v$versionPF -> v$BversionPF                                                          ${CClear}"
@@ -3977,6 +3983,9 @@ vuninstall()
           rm -f -r /jffs/addons/tailmon.d >/dev/null 2>&1
           rm -f /jffs/scripts/tailmon.sh >/dev/null 2>&1
           sed -i -e '/tailmon.sh/d' /jffs/scripts/post-mount >/dev/null 2>&1
+          sed -i -e '/tailmon.sh/d' /jffs/scripts/services-start >/dev/null 2>&1
+          sed -i -e '/^alias tailmon=/d' /jffs/configs/profile.add >/dev/null 2>&1
+          cru d RunTAILMONcheck >/dev/null 2>&1
           echo ""
           echo -e "\n${CGreen}TAILMON has been uninstalled...${CClear}"
           echo ""
@@ -4104,11 +4113,11 @@ saveconfig()
      echo 'advroutes='$advroutes
      echo 'accroutes='$accroutes
      echo 'sshenable='$sshenable
-     echo 'precmd="'"$precmd"'"'
-     echo 'args="'"$args"'"'
-     echo 'preargs="'"$preargs"'"'
+     printf 'precmd="%s"\n' "$(shellescape "$precmd")"
+     printf 'args="%s"\n' "$(shellescape "$args")"
+     printf 'preargs="%s"\n' "$(shellescape "$preargs")"
      echo 'routes="'"$routes"'"'
-     echo 'customcmdline="'"$customcmdline"'"'
+     printf 'customcmdline="%s"\n' "$(shellescape "$customcmdline")"
    } > $config
    echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON config has been updated." >> $logfile
 
@@ -4124,8 +4133,7 @@ saveconfig()
 # Remove Maintenance Mode file lock
 rm -f /jffs/addons/tailmon.d/updating.txt >/dev/null 2>&1
 
-# Check to see if a second command is being passed to remove color. This must happen before the
-# update checks, which build notification banners using the color variables
+# Remove color before the update checks, which build their banners with the color variables
 if [ "$1" == "-bw" ] || [ "$2" == "-bw" ]
   then
     blackwhite
@@ -4150,8 +4158,7 @@ if [ $# -eq 0 ]
     exit 0
 fi
 
-# Check and see if an invalid commandline option is being used
-# Rung: adding email switch
+# Check and see if an invalid commandline option is being used (email switch added by Rung)
 if [ "$1" == "-h" ] || [ "$1" == "-help" ] || [ "$1" == "-setup" ] || [ "$1" == "-bw" ] || [ "$1" == "-noswitch" ] || [ "$1" == "-screen" ] || [ "$1" == "-now" ] || [ "$1" == "-email" ] || [ "$1" == "-autoupdate" ]
   then
     clear
@@ -4514,10 +4521,13 @@ while true; do
   #Determine if S06tailscaled service settings have changed
   if [ $tsinstalled -eq 1 ] && [ $persistentsettings -eq 1 ]; then
 
-    s06args=$(cat /opt/etc/init.d/S06tailscaled | grep ^ARGS= | cut -d '=' -f 2-) 2>/dev/null
-    tailmonargs="\"$args\""
+    s06now="$(s06state)"
+    s06want="$(shellescape "$args")"
+    if [ "$tsoperatingmode" == "Kernel" ]; then s06want="$s06want|modprobe tun"; fi
+    if [ "$tsoperatingmode" == "Custom" ]; then s06want="$s06want|$(shellescape "$precmd")|$(shellescape "$preargs")"; fi
 
-    if [ "$s06args" != "$tailmonargs" ]; then
+    # Settings that the last repair couldn't get right are not tried again until something changes them
+    if [ "$s06now" != "$s06want" ] && [ "$s06now" != "$s06left" ]; then
       printf "\33[2K\r"
       printf "${CGreen}\r[Tailscale Service settings out-of-sync]"
       echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: Tailscale Service settings are out-of-sync." >> $logfile
@@ -4537,6 +4547,9 @@ while true; do
         applycustomchanges
       fi
 
+      s06left="$(s06state)"
+      if [ "$s06left" == "$s06want" ]; then s06left="none"; fi
+
       printf "\33[2K\r"
       printf "${CGreen}\r[Tailscale Service settings synced]"
       echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: Tailscale Service settings synced." >> $logfile
@@ -4553,9 +4566,18 @@ while true; do
   fi
 
   #Determine if Tailscale service is down
-  if [ "$tsinstalled" -eq 1 ] &&
-     [ "$keepalive" -eq 1 ] &&
-     [ "$tsstatus" -ne 0 ]; then
+  if [ "$tsstatus" -eq 0 ]; then
+    tsretrywait=0
+    tsdownmailed=0
+
+  elif [ "$resettimer" == "1" ]; then
+    : # Tailscale was just restarted to sync its settings, so this status is out of date
+
+  elif [ "$tsretrywait" -eq 1 ]; then
+    # Still down right after a restart: let the timer run before the next try
+    tsretrywait=0
+
+  elif [ "$tsinstalled" -eq 1 ] && [ "$keepalive" -eq 1 ]; then
 
     printf "\33[2K\r"
     printf "${CGreen}\r[Tailscale Status producing errors...Restarting services]"
@@ -4568,8 +4590,13 @@ while true; do
     tsup
 
     resettimer=1
+    tsretrywait=1
     echo ""
-    sendmessage 1 "Tailscale Service Restarted"
+    # One email for each outage, not one for every try
+    if [ "$tsdownmailed" -eq 0 ]; then
+      sendmessage 1 "Tailscale Service Restarted"
+      tsdownmailed=1
+    fi
   fi
 
   #Determine if router rebooted
