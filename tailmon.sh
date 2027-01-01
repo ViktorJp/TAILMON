@@ -24,7 +24,7 @@ unset LD_LIBRARY_PATH
 export SCREENDIR="${HOME}/.screen"
 
 #Static Variables - please do not change
-version="1.4.5"
+version="1.4.6"
 beta=0                                                               # Beta indicator on/off
 track=0                                                              # Stable (0) / Beta (1) Track subscription
 apppath="/jffs/scripts/tailmon.sh"                                   # Static path to the app
@@ -51,6 +51,7 @@ exitnode=0
 advroutes=1
 accroutes=0
 sshenable=0
+tsresetup=0                                                          # A setting was changed, so the next tailscale up needs --reset
 persistentsettings=0
 tsoperatingmode="Userspace"
 precmd=""
@@ -1049,26 +1050,6 @@ tsreset()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# Tailscale connection reset
-
-tsresetc()
-{
-      printf "\33[2K\r"
-      printf "${CGreen}\r[Resetting Tailscale Connection]"
-      sleep 1
-      printf "\33[2K\r"
-      echo -e "${CGreen}Messages:${CClear}"
-      echo ""
-      echo "Executing: tailscale up --reset"
-      echo ""
-      tailscale up --reset
-      echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Tailscale Connection Reset using --reset switch." >> $logfile
-      tsup
-      echo -e "\n"
-      read -rsp $'Press any key to continue...\n' -n1 key
-}
-
-# -------------------------------------------------------------------------------------------------------------------------
 # Tailscale connection up
 
 tsup()
@@ -1087,43 +1068,35 @@ tsup()
       echo ""
 
       if [ "$tsoperatingmode" == "Custom" ]; then
-        echo "Executing: tailscale up $customcmdline"
-        echo ""
-        tailscale up $customcmdline
-        tsstat=$?
-        if [ "$tsstat" -ne 0 ];
-          then
-            echo -e "${CRed}ERROR: Tailscale Connection did not start correctly${CClear}"
-            echo ""
-            #Display a standard timer#
-            timer=0
-            while [ $timer -le 5 ]
-            do
-              timer="$((timer+1))"
-              preparebar 46 "|"
-              progressbarpause $timer 5 "" "s" "Standard"
-            done
-            printf "\33[2K\r"
-        fi
+        tsupcmd="$customcmdline"
       else
-        echo "Executing: tailscale up $exitnodecmd$advroutescmd$accroutescmd$sshcmd"
-        echo ""
-        tailscale up $exitnodecmd$advroutescmd$accroutescmd$sshcmd
-        tsstat=$?
-        if [ "$tsstat" -ne 0 ];
-          then
-            echo -e "${CRed}ERROR: Tailscale Connection did not start correctly${CClear}"
-            echo ""
-            #Display a standard timer#
-            timer=0
-            while [ $timer -le 5 ]
-            do
-              timer="$((timer+1))"
-              preparebar 46 "|"
-              progressbarpause $timer 5 "" "s" "Standard"
-            done
-            printf "\33[2K\r"
-        fi
+        tsupcmd="$exitnodecmd$advroutescmd$accroutescmd$sshcmd"
+      fi
+
+      # Tailscale refuses a command that leaves out a setting still in use, so reset the old ones in the same command
+      if [ "$tsresetup" == "1" ]; then tsupcmd="--reset $tsupcmd"; fi
+
+      echo "Executing: tailscale up $tsupcmd"
+      echo ""
+      tailscale up $tsupcmd
+      tsstat=$?
+      if [ "$tsstat" -ne 0 ];
+        then
+          echo -e "${CRed}ERROR: Tailscale Connection did not start correctly${CClear}"
+          echo ""
+          #Display a standard timer#
+          timer=0
+          while [ $timer -le 5 ]
+          do
+            timer="$((timer+1))"
+            preparebar 46 "|"
+            progressbarpause $timer 5 "" "s" "Standard"
+          done
+          printf "\33[2K\r"
+      elif [ "$tsresetup" == "1" ]; then
+          tsresetup=0
+          saveconfig
+          echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Tailscale Connection Reset using --reset switch." >> $logfile
       fi
 
       # `tailscale up` may leave pasted authentication text queued, so drain it before returning to the menu
@@ -2166,6 +2139,7 @@ while true; do
       echo ""
       read -p "Enter new Commandline Options: " EnterNewCmdOptions
       tsoperatingmode="Custom"
+      if [ "$EnterNewCmdOptions" != "$customcmdline" ]; then tsresetup=1; fi
       customcmdline=$EnterNewCmdOptions
       saveconfig
       timer=$timerloop
@@ -2240,6 +2214,7 @@ while true; do
   case $EnterOperatingMode in
     1)
       if [ "$tsoperatingmode" != "Userspace" ]; then restartts=1; fi
+      if [ "$tsoperatingmode" == "Custom" ]; then tsresetup=1; fi
       echo -e "\n${CGreen}[Userspace Operating Mode Selected]"
       sleep 1
       tsoperatingmode="Userspace"
@@ -2253,6 +2228,7 @@ while true; do
 
     2)
       if [ "$tsoperatingmode" != "Kernel" ]; then restartts=1; fi
+      if [ "$tsoperatingmode" == "Custom" ]; then tsresetup=1; fi
       echo -e "\n${CGreen}[Kernel Operating Mode Selected]"
       sleep 1
       tsoperatingmode="Kernel"
@@ -2271,6 +2247,7 @@ while true; do
         sleep 1
       else
         restartts=1
+        tsresetup=1
         echo -e "\n${CGreen}[Custom Operating Mode Selected]"
         sleep 1
         tsoperatingmode="Custom"
@@ -2540,6 +2517,7 @@ exitnodets()
       exitnode=0
       echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Exit Node configuration has been disabled." >> $logfile
   fi
+  if [ "$exitnode" -ne "$oldexitnode" ]; then tsresetup=1; fi
   saveconfig
   timer=$timerloop
 
@@ -2556,7 +2534,9 @@ exitnodets()
       stopts
       setipforwarding
       startts
-      tsresetc
+      tsup
+      echo ""
+      read -rsp $'Press any key to continue...\n' -n1 key
 
     fi
   fi
@@ -2624,6 +2604,7 @@ advroutests()
     routes=""
     echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Advertised routes disabled." >> $logfile
   fi
+  if [ "$advroutes" -ne "$oldadvroutes" ] || [ "$routes" != "$oldroutes" ]; then tsresetup=1; fi
   saveconfig
   timer=$timerloop
 
@@ -2640,7 +2621,9 @@ advroutests()
       stopts
       setipforwarding
       startts
-      tsresetc
+      tsup
+      echo ""
+      read -rsp $'Press any key to continue...\n' -n1 key
 
     fi
   fi
@@ -2678,6 +2661,7 @@ accroutests()
       accroutes=0
       echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Accepted Linux routes disabled." >> $logfile
   fi
+  if [ "$accroutes" -ne "$oldaccroutes" ]; then tsresetup=1; fi
   saveconfig
   timer=$timerloop
 
@@ -2694,7 +2678,9 @@ accroutests()
       stopts
       setipforwarding
       startts
-      tsresetc
+      tsup
+      echo ""
+      read -rsp $'Press any key to continue...\n' -n1 key
 
     fi
   fi
@@ -2732,6 +2718,7 @@ sshts()
       sshenable=0
       echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Tailscale SSH disabled." >> $logfile
   fi
+  if [ "$sshenable" -ne "$oldsshenable" ]; then tsresetup=1; fi
   saveconfig
   timer=$timerloop
 
@@ -2748,7 +2735,9 @@ sshts()
       stopts
       setipforwarding
       startts
-      tsresetc
+      tsup
+      echo ""
+      read -rsp $'Press any key to continue...\n' -n1 key
 
     fi
   fi
@@ -4109,6 +4098,7 @@ saveconfig()
      echo 'advroutes='$advroutes
      echo 'accroutes='$accroutes
      echo 'sshenable='$sshenable
+     echo 'tsresetup='$tsresetup
      printf 'precmd="%s"\n' "$(shellescape "$precmd")"
      printf 'args="%s"\n' "$(shellescape "$args")"
      printf 'preargs="%s"\n' "$(shellescape "$preargs")"
