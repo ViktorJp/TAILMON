@@ -6,7 +6,7 @@ v1.4.5    - (TBA)
             version can't be determined, autoupdate now stops and reports an error.
           - PATCH: TAILMON updates now download to a temporary file, and are only installed once the
             download is complete and passes a syntax check. If an update fails, your current version
-            is left untouched. This covers AMTM updates,    scheduled autoupdates and the update menu.
+            is left untouched. This covers AMTM updates, scheduled autoupdates and the update menu.
           - PATCH: Increased the time limit for TAILMON script downloads to 30 seconds per attempt, to
             help slower connections. AMTM updates, which had no limit, now use the same one.
           - PATCH: Fixed autoupdate logging and emailing a success message when the TAILMON version
