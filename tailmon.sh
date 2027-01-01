@@ -25,7 +25,7 @@ export SCREENDIR="${HOME}/.screen"
 
 #Static Variables - please do not change
 version="1.4.6"
-beta=0                                                               # Beta indicator on/off
+beta=1                                                               # Beta indicator on/off
 track=0                                                              # Stable (0) / Beta (1) Track subscription
 apppath="/jffs/scripts/tailmon.sh"                                   # Static path to the app
 config="/jffs/addons/tailmon.d/tailmon.cfg"                          # Static path to the config file
@@ -33,6 +33,7 @@ dlverpath="/jffs/addons/tailmon.d/version.txt"                       # Static pa
 bverpath="/jffs/addons/tailmon.d/beta.txt"                           # Static path to the beta version file
 logfile="/jffs/addons/tailmon.d/tailmon.log"                         # Static path to the log
 tmemails="/jffs/addons/tailmon.d/tmemails.txt"                       # Static path to email rate limit file
+homeurl="https://github.com/ViktorJp/TAILMON"                        # Official source of TAILMON
 routerboot=0                                                         # Tracking router reboot notifications
 tsinstalled=0
 keepalive=0
@@ -62,6 +63,8 @@ customcmdline=""
 tsretrywait=0                                                      # Keep-alive just restarted Tailscale, so the timer runs before the next try
 tsdownmailed=0                                                     # The current Tailscale outage has been emailed
 s06left="none"                                                     # Service settings that the last drift repair couldn't get right
+selfsigstate=""                                                    # This copy's signature: ok, invalid, unsigned, unchecked or no key
+selfsighash=""                                                     # The copy of the script that selfsigstate is about
 progresspromptactive=0                                             # Tracks the monitoring prompt line
 laststatustext=""                                                  # Last status text drawn on the prompt line
 lastinputtext=""                                                   # Last input hint text drawn on the prompt line
@@ -102,6 +105,259 @@ doScriptUpdateFromAMTM=true
 # -------------------------------------------------------------------------------------------------------------------------
 # FUNCTIONS BEGIN
 # -------------------------------------------------------------------------------------------------------------------------
+
+# ===== Release signature: public key (added by SIGMON v1.5.2) =====
+# releasepubkeys prints this script's release public key(s); SIGMON keeps the lines between the two TAILMONKEYS lines current
+
+releasepubkeys()
+{
+  cat <<'TAILMONKEYS'
+-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEX6RnCKn+9zvzU0uPgGtGS3ljUIoFvd4J
+rj50ziVB5vazMzOoNWL9eQnM+TjmLtY7phWjSGaL7Xgw6FYD/1tRVLwnBb+ePx1k
+s9EjdsnuaV0MHSzYmw+HNmjlZ+mL5tub
+-----END PUBLIC KEY-----
+-----BEGIN PUBLIC KEY-----
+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
+lr/jNY/SUSHy4RbDA6I3yzq0OQowOA==
+-----END PUBLIC KEY-----
+TAILMONKEYS
+}
+
+# ===== Release signature: update check (added by SIGMON v1.5.2) =====
+# releasesigverify <file> sh|asp [key file] [name] checks a downloaded copy: 0 genuine, 1 altered or signed as another file, 2 can't check here, 3 unsigned, 4 no key; install an update only on 0
+
+relsigopensslpaths="/usr/sbin/openssl /usr/bin/openssl /opt/bin/openssl"  # where to look for openssl (any version checks ECDSA and RSA-PSS; one with ML-DSA/SLH-DSA, 3.5+, is preferred)
+
+# -------------------------------------------------------------------------------------------------------------------------
+# relsigopenssl prints the first openssl found for the release signature check
+
+relsigopenssl()
+{
+  local b
+  for b in $relsigopensslpaths; do
+    [ -x "$b" ] && { echo "$b"; return 0; }
+  done
+  return 1
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# releasesigverify $1=file $2=sh|asp [$3=key file] [$4=file name it must be signed as] returns 0 valid, 1 not valid, 2 can't check here, 3 no signature, 4 no key; a post-quantum key is required to match where openssl can read it
+
+releasesigverify()
+{
+  local f="$1" t="$2" keys="$3" want="$4" o b n e last start d="/tmp/relsig.$$" i k kind tag kt txt dg po rc=1 h=0 clok=0 pqt=0 pb ps ok=1 hd
+  relsigfp=""; relsigpqfp=""; relsigpq=0; relsigpqkind=""; relsigsigned=""; relsigerr=""; relsigfile=""; relsigproject=""
+  rm -rf "$d"
+  mkdir -p "$d" || { relsigerr="could not create $d"; return 1; }
+  if [ -z "$keys" ]; then keys="$d/keys"; releasepubkeys > "$keys"; fi
+  grep -q '^-----BEGIN PUBLIC KEY-----$' "$keys" 2>/dev/null || { relsigerr="this copy holds no release key"; rm -rf "$d"; return 4; }
+  case "$t" in asp|htm|html) h=1 ;; esac
+  n="$(grep -n '^#-----BEGIN SIGNATURE-----$' "$f" 2>/dev/null | head -n 1 | cut -d: -f1)"
+  last="$(grep -c '' "$f" 2>/dev/null)"
+  if [ -n "$n" ]; then e=$((n - 1 - h)); else e="${last:-0}"; fi
+  if [ "$h" -eq 1 ] && [ "$e" -ge 1 ]; then [ "$(sed -n "${e}p" "$f")" = "-->" ] && e=$((e - 1)) || e=0; fi
+  tag=""; [ "$e" -ge 1 ] && tag="$(sed -n "${e}p" "$f" | sed -n 's/^#-----END \([A-Za-z0-9-]*\) SIGNATURE-----$/\1/p')"
+  [ -n "$n" ] || [ -n "$tag" ] || { relsigerr="it has no release signature"; rm -rf "$d"; return 3; }
+  o="$(relsigopenssl)" || { relsigerr="no openssl here can check it"; rm -rf "$d"; return 2; }
+  for b in $relsigopensslpaths; do
+    [ -x "$b" ] && "$b" list -signature-algorithms 2>/dev/null | grep -qF -- "${tag:-ML-DSA-}" && { o="$b"; break; }
+  done
+  relsigerr="its signature block is damaged or followed by other content"
+  : > "$d/body"
+  if [ -n "$n" ]; then
+    start=$((n - h)); ok=0
+    if [ "$start" -ge 1 ]; then
+      head -n "$((start - 1))" "$f" > "$d/body"
+      tail -n "+$start" "$f" > "$d/block"
+      if [ "$h" -eq 1 ]; then [ "$(head -n 1 "$d/block")" = "<!--" ] && [ "$(tail -n 1 "$d/block")" = "-->" ] && sed '1d;$d' "$d/block" > "$d/inner"; else cp "$d/block" "$d/inner"; fi
+      if [ -s "$d/inner" ] && ! grep -qv '^#' "$d/inner" && [ "$(tail -n 1 "$d/inner")" = "#-----END SIGNATURE-----" ] && cat "$d/body" "$d/block" | cmp -s - "$f"; then
+        sed '1d;$d;s/^#//' "$d/inner" | "$o" base64 -d > "$d/sig" 2>/dev/null
+        [ -s "$d/sig" ] && ok=1
+      fi
+    fi
+  fi
+  cp "$d/body" "$d/pqbody"
+  if [ "$ok" -eq 1 ] && [ -n "$tag" ]; then
+    ok=0
+    pb="$(head -n "$e" "$f" | grep -n "^#-----BEGIN $tag SIGNATURE-----\$" | tail -n 1 | cut -d: -f1)"
+    ps="${pb:-0}"
+    if [ "$h" -eq 1 ]; then [ "$ps" -gt 1 ] && [ "$(sed -n "$((ps - 1))p" "$f")" = "<!--" ] && ps=$((ps - 1)) || ps=0; fi
+    if [ "$ps" -ge 1 ] && ! sed -n "${pb},${e}p" "$f" | grep -qv '^#'; then
+      head -n "$((ps - 1))" "$f" > "$d/pqbody"
+      sed -n "$((pb + 1)),$((e - 1))p" "$f" | sed 's/^#//' | "$o" base64 -d > "$d/pqsig" 2>/dev/null
+      [ -s "$d/pqsig" ] && ok=1
+    fi
+  fi
+  if [ "$ok" -eq 1 ]; then
+    awk -v d="$d" '/^-----BEGIN PUBLIC KEY-----$/ { c++ } c { print > (d "/k" c) }' "$keys"
+    relsigerr="its signature does not match: it was changed after signing, or was not signed with the release key"
+    for i in 1 2 3 4 5 6 7 8; do
+      k="$d/k$i"
+      [ -s "$k" ] || break
+      txt="$("$o" pkey -pubin -in "$k" -text -noout 2>/dev/null)" || continue
+      case "$txt" in
+        ML-DSA-*|SLH-DSA-*) kind=pq; kt="${txt%% *}" ;;
+        *Modulus*) kind=rsa ;;
+        *P-384*|*secp384r1*) kind=p384 ;;
+        *P-521*|*secp521r1*) kind=p521 ;;
+        *) kind=ec ;;
+      esac
+      if [ "$kind" = "pq" ]; then
+        pqt=1
+        if [ "$relsigpq" != "1" ] && [ "$kt" = "$tag" ] && [ -s "$d/pqsig" ] && "$o" pkeyutl -verify -pubin -inkey "$k" -rawin -in "$d/pqbody" -sigfile "$d/pqsig" >/dev/null 2>&1; then
+          relsigpq=1; relsigpqkind="$kt"
+          relsigpqfp="$("$o" pkey -pubin -in "$k" -outform DER 2>/dev/null | "$o" dgst -sha256 2>/dev/null | tr -d '\r' | sed 's/.*= *//')"
+        fi
+        continue
+      fi
+      [ "$clok" -eq 1 ] || [ ! -s "$d/sig" ] && continue
+      dg="sha256"; po=""
+      [ "$kind" = "p384" ] && dg="sha384"
+      [ "$kind" = "p521" ] && dg="sha512"
+      [ "$kind" = "rsa" ] && po="-sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:32"
+      if "$o" dgst -"$dg" -verify "$k" $po -signature "$d/sig" "$d/body" >/dev/null 2>&1; then
+        clok=1
+        relsigfp="$("$o" pkey -pubin -in "$k" -outform DER 2>/dev/null | "$o" dgst -sha256 2>/dev/null | tr -d '\r' | sed 's/.*= *//')"
+      fi
+    done
+    if [ -n "$n" ] && [ "$clok" -ne 1 ]; then rc=1
+    elif [ "$pqt" -eq 1 ] && [ "$relsigpq" != "1" ]; then rc=1; relsigerr="its post-quantum signature is missing or does not match"
+    elif [ -z "$n" ] && [ "$relsigpq" != "1" ]; then rc=2; relsigerr="its only signature is post-quantum ($tag), which needs OpenSSL 3.5 or later"
+    else rc=0; relsigerr=""; [ -n "$n" ] || relsigfp="$relsigpqfp"; fi
+    if [ "$rc" -eq 0 ]; then
+      relsigsigned="$(tail -n 1 "$d/pqbody" | tr -d '\r' | sed -n 's/^#Signed: \(.*\)$/\1/p; s/^<!-- Signed: \(.*\) -->$/\1/p')"
+      hd="$(tail -n 2 "$d/pqbody" | head -n 1 | tr -d '\r' | sed -n 's/^#Signature: \(sigmon\/[0-9][0-9]* .*\)$/\1/p; s/^<!-- Signature: \(sigmon\/[0-9][0-9]* .*\) -->$/\1/p')"
+      relsigfile="$(printf '%s\n' "$hd" | sed -n 's/.* file=\([^ ]*\).*/\1/p')"
+      relsigproject="$(printf '%s\n' "$hd" | sed -n 's/.* project=\([^ ]*\).*/\1/p')"
+      if [ -n "$want" ] && [ "$relsigfile" != "$want" ]; then
+        rc=1; relsigerr="it was signed as $relsigfile, not $want"
+        [ -n "$relsigfile" ] || relsigerr="its signature does not name the file it was signed for, so it can't be taken as $want"
+      fi
+    fi
+    [ "$rc" -eq 0 ] || { relsigfp=""; relsigpqfp=""; relsigpq=0; relsigpqkind=""; relsigsigned=""; relsigfile=""; relsigproject=""; }
+  fi
+  rm -rf "$d"
+  return "$rc"
+}
+# ===== Release signature: end =====
+
+# -------------------------------------------------------------------------------------------------------------------------
+# selfsigcheck checks the installed script's own signature, again only when the file changed or it couldn't be authenticated
+
+selfsigcheck()
+{
+  local newhash laststate="$selfsigstate" sigline method
+  newhash="$(md5sum "$apppath" 2>/dev/null | cut -d' ' -f1)"
+  case "$selfsigstate" in
+    ok|unsigned) if [ "$newhash" = "$selfsighash" ]; then return; fi ;;
+  esac
+
+  releasesigverify "$apppath" sh "" tailmon.sh
+  case $? in
+    0) selfsigstate="ok"; selfsigcolor="$CGreen"; selfsigreason="" ;;
+    1) selfsigstate="invalid"; selfsigcolor="${InvRed}${CWhite}"; selfsigreason="Signature does not match - this copy may have been altered" ;;
+    2) selfsigstate="unchecked"; selfsigcolor="$CYellow"; selfsigreason="The openssl on this router can't check the signature" ;;
+    3) selfsigstate="unsigned"; selfsigcolor="${InvRed}${CWhite}"; selfsigreason="This copy has no release signature" ;;
+    *) selfsigstate="no key"; selfsigcolor="$CYellow"; selfsigreason="This copy holds no release key" ;;
+  esac
+  selfsigsigned="$relsigsigned"
+  selfsigkey="$(printf '%.16s' "$relsigfp")"
+  selfsigtime="$(date +'%H:%M')"
+
+  # The signature methods, from the signed line that SIGMON writes above the signatures
+  sigline="$(grep '^#Signature: sigmon/' "$apppath" 2>/dev/null | tail -n 1)"
+  case "$sigline" in
+    *" sig=ecdsa-p256-"*) method="ECDSA P-256" ;;
+    *" sig=ecdsa-p384-"*) method="ECDSA P-384" ;;
+    *" sig=ecdsa-p521-"*) method="ECDSA P-521" ;;
+    *" sig=rsa-pss-"*) method="RSA-PSS" ;;
+    *) method="" ;;
+  esac
+  if [ "$relsigpq" = "1" ]; then
+    selfsigmethods="${CGreen}$relsigpqkind${method:+ + $method}"
+  else
+    selfsigmethods="${CGreen}$method"
+    case "$sigline" in *" pq="*) selfsigmethods="$selfsigmethods ${CYellow}(post-quantum: needs OpenSSL 3.5)" ;; esac
+  fi
+
+  if [ "$newhash" = "$selfsighash" ] && [ "$selfsigstate" = "$laststate" ]; then return; fi
+  selfsighash="$newhash"
+  if [ "$selfsigstate" = "ok" ]; then
+    echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON passed its release signature check (key $selfsigkey..., signed ${selfsigsigned:-at an unknown time})." >> $logfile
+  else
+    echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - WARNING: This copy of TAILMON could not be authenticated: $relsigerr. Official source: $homeurl" >> $logfile
+  fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# selfsigblock prints the authenticity block at the top of the main setup menu
+
+selfsigblock()
+{
+  echo -e "${InvGreen} ${CClear} ${CWhite}TAILMON Authenticity:${CClear} script [${selfsigcolor}${selfsigstate}${CClear}]"
+  if [ "$selfsigstate" = "ok" ]; then
+    echo -e "${InvGreen} ${CClear} ${CWhite}Signed:${CClear} ${CGreen}${selfsigsigned:-unknown}${CClear}"
+    echo -e "${InvGreen} ${CClear} ${CWhite}Key:${CClear} ${CGreen}$selfsigkey...${CClear} (checked $selfsigtime)"
+    echo -e "${InvGreen} ${CClear} ${CWhite}Methods:${CClear} $selfsigmethods${CClear}"
+  else
+    echo -e "${InvGreen} ${CClear} ${CWhite}Reason:${CClear} ${CYellow}$selfsigreason${CClear}"
+    echo -e "${InvGreen} ${CClear} ${CWhite}Official source:${CClear} $homeurl"
+  fi
+}
 
 # -------------------------------------------------------------------------------------------------------------------------
 # blackwhite clears all color variables to display TAILMON in monochrome mode
@@ -232,24 +488,44 @@ spinner()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# downloadtailmon downloads TAILMON from the given branch (main or develop), and only replaces the script if it checks out
+# downloadtailmon installs TAILMON from branch $1 (main or develop): 0 installed, 1 download failed, 2 refused (reason in $dlerr)
+# It must be signed with a key this copy holds, and not be older, unless it is version $2 (chosen by the user) or from the other track
 
 downloadtailmon()
 {
-  local dlbranch="$1"
-  local dltemp="${apppath}.tmp.$$"
+  local dlbranch="$1" dltemp="${apppath}.tmp.$$" dltrack=0 dlver
+  if [ "$dlbranch" = "develop" ]; then dltrack=1; fi
+  dlerr="Download failed!"
 
-  if curl --silent --retry 3 --connect-timeout 3 --max-time 30 --retry-delay 1 --retry-all-errors --fail "https://raw.githubusercontent.com/ViktorJp/TAILMON/${dlbranch}/tailmon.sh" -o "$dltemp" &&
-     head -n 1 "$dltemp" | grep -q '^#!/bin/sh' &&
-     sh -n "$dltemp" >/dev/null 2>&1 &&
-     chmod 755 "$dltemp" &&
-     mv -f "$dltemp" "$apppath"
+  if ! curl --silent --retry 3 --connect-timeout 3 --max-time 30 --retry-delay 1 --retry-all-errors --fail "https://raw.githubusercontent.com/ViktorJp/TAILMON/${dlbranch}/tailmon.sh" -o "$dltemp" ||
+     ! head -n 1 "$dltemp" | grep -q '^#!/bin/sh' ||
+     ! sh -n "$dltemp" >/dev/null 2>&1
   then
-    return 0
+    rm -f "$dltemp"
+    return 1
   fi
 
-  rm -f "$dltemp"
-  return 1
+  if ! releasesigverify "$dltemp" sh "" tailmon.sh; then
+    dlerr="Download refused: $relsigerr."
+    rm -f "$dltemp"
+    return 2
+  fi
+
+  dlver="$(sed -n 's/^version="\([^"]*\)".*/\1/p' "$dltemp" | head -n 1)"
+  if [ "$beta" = "$dltrack" ] && [ "$dlver" != "$2" ] && [ "$(vercompare "$dlver" "$version")" = "lt" ]; then
+    dlerr="Download refused: it is v$dlver, older than the installed v$version."
+    rm -f "$dltemp"
+    return 2
+  fi
+
+  if ! chmod 755 "$dltemp" || ! mv -f "$dltemp" "$apppath"; then
+    dlerr="The download could not replace $apppath."
+    rm -f "$dltemp"
+    return 1
+  fi
+
+  echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: The downloaded TAILMON v$dlver passed the release signature check (key $(printf '%.16s' "$relsigfp")..., signed ${relsigsigned:-at an unknown time})." >> $logfile
+  return 0
 }
 
 # Borrowed from ExtremeFiretop [2026-Apr-11]
@@ -272,6 +548,10 @@ ScriptUpdateFromAMTM()
     DLsuccess=$?
     if [ "$DLsuccess" -eq 0 ]; then
       echo -e "${InvGreen} ${CClear} TAILMON Download/Update Success."
+      echo ""
+    elif [ "$DLsuccess" -eq 2 ]; then
+      echo -e "${InvRed} ${CClear} $dlerr TAILMON v$version has not been changed."
+      echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: TAILMON update from AMTM was not installed. $dlerr Current version was left unchanged." >> $logfile
       echo ""
     else
       echo -e "${InvRed} ${CClear} TAILMON Download/Update Failed. Please check all the things."
@@ -1245,6 +1525,7 @@ autoupdate()
 
   # Put TAILMON into maintenance mode
   echo > /jffs/addons/tailmon.d/updating.txt
+  auresult="successfully"
 
   #Display tailmon client header
   echo -en "${InvGreen} ${InvDkGray} TAILMON - v"
@@ -1316,7 +1597,7 @@ autoupdate()
           officialver=$? # Must directly follow the download block to capture its exit status
           echo -e "${CClear}"
           sleep 1
-          if [ $officialver -ne 0 ]
+          if [ $officialver -eq 1 ]
             then
               printf "\33[2K\r"
               printf "${CGreen}\r[Unable to Download TAILMON...Exiting]\n"
@@ -1327,15 +1608,24 @@ autoupdate()
               rm -f /jffs/addons/tailmon.d/updating.txt >/dev/null 2>&1
               exit 1
           fi
-          verdirection=$(vercompare "$serverver" "$localver")
-          if [ "$verdirection" = "lt" ]; then
-            if [ "$track" = "1" ]; then tracklabel="Beta"; else tracklabel="Stable"; fi
-            echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Installed TAILMON v$localver did not match the configured $tracklabel track -- corrected to v$serverver" >> $logfile
+          if [ $officialver -eq 2 ]
+            then
+              auresult="without updating TAILMON"
+              printf "${CGreen}\r[TAILMON Update Refused]\n"
+              echo -e "${CClear}$dlerr"
+              echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: TAILMON update was not installed. $dlerr Current version was left unchanged." >> $logfile
+              sendmessage 1 "TAILMON update refused" "$dlerr"
           else
-            echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Successfully autoupdated TAILMON from v$localver to v$serverver" >> $logfile
+            verdirection=$(vercompare "$serverver" "$localver")
+            if [ "$verdirection" = "lt" ]; then
+              if [ "$track" = "1" ]; then tracklabel="Beta"; else tracklabel="Stable"; fi
+              echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Installed TAILMON v$localver did not match the configured $tracklabel track -- corrected to v$serverver" >> $logfile
+            else
+              echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Successfully autoupdated TAILMON from v$localver to v$serverver" >> $logfile
+            fi
+            sendmessage 0 "TAILMON Script Successfully Updated" $localver $serverver $verdirection
+            echo > /jffs/addons/tailmon.d/updated.txt
           fi
-          sendmessage 0 "TAILMON Script Successfully Updated" $localver $serverver $verdirection
-          echo > /jffs/addons/tailmon.d/updated.txt
       else
         printf "\33[2K\r"
         printf "${CGreen}\r[Local TAILMON Version is the Latest Available]\n"
@@ -1467,9 +1757,9 @@ autoupdate()
           echo -e "${CClear}"
           sleep 1
           printf "\33[2K\r"
-          printf "${CGreen}\r[Autoupdate Completed Successfully]\n"
+          printf "${CGreen}\r[Autoupdate Completed]\n"
           echo -e "${CClear}"
-          echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Autoupdate completed successfully." >> $logfile
+          echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Autoupdate completed $auresult." >> $logfile
           sleep 1
           rm -f /jffs/addons/tailmon.d/updating.txt >/dev/null 2>&1
           exit 0
@@ -1484,9 +1774,9 @@ autoupdate()
   fi
 
   printf "\33[2K\r"
-  printf "${CGreen}\r[Autoupdate Completed Successfully]\n"
+  printf "${CGreen}\r[Autoupdate Completed]\n"
   echo -e "${CClear}"
-  echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Autoupdate completed successfully." >> $logfile
+  echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Autoupdate completed $auresult." >> $logfile
   sleep 1
   rm -f /jffs/addons/tailmon.d/updating.txt >/dev/null 2>&1
   exit 0
@@ -2934,7 +3224,7 @@ _SendEMailNotification_()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
-# sendmessage sends an AMTM email: $1 = 0 success/1 failure, $2 = event, $3 = old version, $4 = new version, $5 = direction
+# sendmessage sends an AMTM email: $1 = 0 success/1 failure, $2 = event, $3 = old version (or the reason), $4 = new version, $5 = direction
 
 sendmessage()
 {
@@ -3023,6 +3313,17 @@ fi
         printf "<b>WARNING: TAILMON</b> is unable to reach the TAILMON repository on GitHub in order to perform\n"
         printf "an autoupdate function. Please check your internet connectivity or any blocking tools in place.\n"
         printf "Please investigate if this behavior continues to persist.\n"
+        printf "\n"
+        } > "$tmpEMailBodyFile"
+      elif [ "$2" == "TAILMON update refused" ]; then
+        emailSubject="ALERT: TAILMON update was refused"
+        emailBodyTitle="ALERT: TAILMON update was refused"
+        {
+        printf "<b>Date/Time:</b> $(date +'%b %d %Y %X')\n"
+        printf "\n"
+        printf "<b>ALERT: TAILMON</b> did not install an update, because it could not be confirmed as a genuine release.\n"
+        printf "<b>Reason:</b> %s\n" "$3"
+        printf "TAILMON v$version is still installed and running. Please only install TAILMON from $homeurl\n"
         printf "\n"
         } > "$tmpEMailBodyFile"
       elif [ "$2" == "Unable to reach Tailscale repository" ]; then
@@ -3294,12 +3595,15 @@ vsetup()
     if [ $sshenable -eq 0 ]; then sshenabledisp="No"; elif [ $sshenable -eq 1 ]; then sshenabledisp="Yes"; fi
     tsver=$(tailscale version | awk 'NR==1 {print $1}') >/dev/null 2>&1
     if [ -z "$tsver" ]; then tsver="0.00"; fi
+    selfsigcheck
 
     echo -e "${InvGreen} ${InvDkGray}${CWhite} TAILMON Main Setup and Configuration Menu                                             ${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear} Please choose from the various options below, which allow you to perform high level${CClear}"
     echo -e "${InvGreen} ${CClear} actions in the management of the TAILMON script.${CClear}"
     echo -e "${InvGreen} ${CClear}${CDkGray}---------------------------------------------------------------------------------------${CClear}"
+    echo -e "${InvGreen} ${CClear}"
+    selfsigblock
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear} ${InvDkGray}${CWhite}( 1)${CClear} : Install Tailscale Entware Package(s)         : ${CGreen}$tsinstalleddisp${CClear}"
 
@@ -3693,8 +3997,9 @@ vupdate()
           [Yy])
             echo ""
             echo -e "\nDownloading TAILMON ${CGreen}STABLE${CClear}"
-            if downloadtailmon main; then
+            if downloadtailmon main "$DLversion"; then
               echo ""
+              echo -e "Signature: ${CGreen}verified${CClear} (key $(printf '%.16s' "$relsigfp")..., signed ${relsigsigned:-at an unknown time})"
               echo -e "Download successful!${CClear}"
               echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON update successfully downloaded and installed." >> $logfile
               echo ""
@@ -3702,8 +4007,8 @@ vupdate()
               exec /jffs/scripts/tailmon.sh -setup
             else
               echo ""
-              echo -e "${CRed}Download failed! Your current version has not been changed.${CClear}"
-              echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: TAILMON update could not be downloaded. Current version was left unchanged." >> $logfile
+              echo -e "${CRed}$dlerr Your current version has not been changed.${CClear}"
+              echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: TAILMON update was not installed. $dlerr Current version was left unchanged." >> $logfile
               echo ""
               read -rsp $'Press any key to continue...\n' -n1 key
             fi
@@ -3744,8 +4049,9 @@ vupdate()
           [Yy])
             echo ""
             echo -e "\nDownloading TAILMON ${CGreen}STABLE${CClear}"
-            if downloadtailmon main; then
+            if downloadtailmon main "$DLversion"; then
               echo ""
+              echo -e "Signature: ${CGreen}verified${CClear} (key $(printf '%.16s' "$relsigfp")..., signed ${relsigsigned:-at an unknown time})"
               echo -e "Download successful!${CClear}"
               echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON update successfully downloaded and installed." >> $logfile
               echo ""
@@ -3753,8 +4059,8 @@ vupdate()
               exec /jffs/scripts/tailmon.sh -setup
             else
               echo ""
-              echo -e "${CRed}Download failed! Your current version has not been changed.${CClear}"
-              echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: TAILMON update could not be downloaded. Current version was left unchanged." >> $logfile
+              echo -e "${CRed}$dlerr Your current version has not been changed.${CClear}"
+              echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: TAILMON update was not installed. $dlerr Current version was left unchanged." >> $logfile
               echo ""
               read -rsp $'Press any key to continue...\n' -n1 key
             fi
@@ -3798,8 +4104,9 @@ vupdate()
             [Yy])
               echo ""
               echo -e "\nDownloading TAILMON ${CGreen}BETA${CClear}"
-              if downloadtailmon develop; then
+              if downloadtailmon develop "$Bversion"; then
                 echo ""
+                echo -e "Signature: ${CGreen}verified${CClear} (key $(printf '%.16s' "$relsigfp")..., signed ${relsigsigned:-at an unknown time})"
                 echo -e "Download successful!${CClear}"
                 echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON BETA update successfully downloaded and installed." >> $logfile
                 echo ""
@@ -3807,8 +4114,8 @@ vupdate()
                 exec /jffs/scripts/tailmon.sh -setup
               else
                 echo ""
-                echo -e "${CRed}Download failed! Your current version has not been changed.${CClear}"
-                echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: TAILMON BETA update could not be downloaded. Current version was left unchanged." >> $logfile
+                echo -e "${CRed}$dlerr Your current version has not been changed.${CClear}"
+                echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: TAILMON BETA update was not installed. $dlerr Current version was left unchanged." >> $logfile
                 echo ""
                 read -rsp $'Press any key to continue...\n' -n1 key
               fi
@@ -3850,8 +4157,9 @@ vupdate()
             [Yy])
               echo ""
               echo -e "\nDownloading TAILMON ${CGreen}BETA${CClear}"
-              if downloadtailmon develop; then
+              if downloadtailmon develop "$Bversion"; then
                 echo ""
+                echo -e "Signature: ${CGreen}verified${CClear} (key $(printf '%.16s' "$relsigfp")..., signed ${relsigsigned:-at an unknown time})"
                 echo -e "Download successful!${CClear}"
                 echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON BETA update successfully downloaded and installed." >> $logfile
                 echo ""
@@ -3859,8 +4167,8 @@ vupdate()
                 exec /jffs/scripts/tailmon.sh -setup
               else
                 echo ""
-                echo -e "${CRed}Download failed! Your current version has not been changed.${CClear}"
-                echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: TAILMON BETA update could not be downloaded. Current version was left unchanged." >> $logfile
+                echo -e "${CRed}$dlerr Your current version has not been changed.${CClear}"
+                echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - ERROR: TAILMON BETA update was not installed. $dlerr Current version was left unchanged." >> $logfile
                 echo ""
                 read -rsp $'Press any key to continue...\n' -n1 key
               fi
@@ -4370,6 +4678,8 @@ while true; do
     spinner 30
   done
 
+  selfsigcheck
+
   if [ -f "/opt/bin/tailscale" ]; then
     tsinstalled=1
 
@@ -4429,9 +4739,9 @@ while true; do
     fi
 
     #Display tailmon client header
-    echo -en "${InvGreen} ${InvDkGray} TAILMON - v"
-    printf "%-8s" $version
-    echo -e "                     ${CWhite}Operations Menu ${InvDkGray}           $tzspaces$(date +"%a %b %d, %Y %H:%M:%S %Z %z") ${CClear}"
+    echo -en "${InvGreen} ${InvDkGray} TAILMON - v$version - [${selfsigcolor}${selfsigstate}${CClear}${InvDkGray}]"
+    printf "%$((24 - ${#version} - ${#selfsigstate}))s" ""
+    echo -e "${CWhite}Operations Menu ${InvDkGray}           $tzspaces$(date +"%a %b %d, %Y %H:%M:%S %Z %z") ${CClear}"
     echo -e "${InvGreen} ${CClear} ${CGreen}(R)${CClear}e-${CGreen}(S)${CClear}tart / S${CGreen}(T)${CClear}op Tailscale Service              ${InvGreen} ${CClear} ${CGreen}(C)${CClear}onfiguration Menu / Main Setup Menu $rldisp${CClear}"
     echo -e "${InvGreen} ${CClear} Tailscale Connection ${CGreen}(U)${CClear}p / ${CGreen}(D)${CClear}own                   ${InvGreen} ${CClear} ${CGreen}(L)${CClear}og Viewer / Trim Log Size (rows): ${CGreen}$logsize${CClear}"
 
@@ -4620,3 +4930,109 @@ done
 exit 0
 
 #} #2>&1 | tee $LOG | logger -t $(basename $0)[$$]  # uncomment/comment to enable/disable debug mode
+#Signature: sigmon/1 project=TAILMON file=tailmon.sh version=1.4.6 sig=ecdsa-p384-sha384 key=sha256:373d67903a61dcaf45cac1bd1af69561a24f1497a744e8cc36b732b124cf995a pq=ML-DSA-87 pqkey=sha256:18a1b9ba7caff5565121beb48df032863c94acce406b3eb79374b04b8ade50de
+#Signed: 2027-01-01 21:49:08 UTC (v1.4.6)
+#-----BEGIN ML-DSA-87 SIGNATURE-----
+#5UMkM47FImO9qOzRSdbR500J5YF1eR1WvzLlAlhNhRF+8w47TUyy0Xw7wAh7Wn6z
+#jXhJKA0EQdZj5JVmHvnOL9GAGNpOXbWejrdzFiEZua1uguXrzojXEmYSBM8a4eQ8
+#jgGCQCyKGBlsentFYBxm2EHK1ayZCc5dR3R7oJiOYJgjVGkjb0TlNbdeclhewONv
+#Zyglsi3bEYfqfwjPwuUXqcWwQ5S32kr0sMQTvvuYr2h2x6RgX5EvKAVQ0KIIC7u2
+#39JEh1LA6GT51TgkS3MWtG19D/3VVBQopWaDPrAn9mKLYsPk7XxiWVhdUGWXtk6v
+#DWsc44cAlRLGeOaSvfJV2pJfP7Q2OYm+x98c+YHUFpiZ+rln5jTrwq3QGL0OD+PP
+#slnuTqBbO9ZQNnC+0z7gQLmpCh8Crb/aqhHmXunhV2ONi+smik1vwnxv/lywSqAg
+#miEQ9ZuA2e6UsKIXNxECfL4r3tklxHtpx0jETaOmhAZq4zvpE1fR6pri9VfjubQw
+#P/MYULIAgumsp42eriMVUfUvYxKvCW0UhYrKgnJvvkWg7YknGBE0fun6c8+cyhRR
+#VJl/sTjsqHIuFdtG9ZLrKhdiFfimrzPtogt1EJAOCmmvfgJBZtdM3t/UAHZS4ckw
+#D8Z92UeA985YJd+7QInRKiaXYa+Qwxgqidreuuh6cwCWLm/GJoYI0psVXYdoPdDW
+#/NkvBwgqMWmKUsj/JoDXYeymg44+E7TN24F71UdfjI4X19JrqtdVU5VAyy/jOMbw
+#B/QnGDi8+fLNj0yTF/nRIDphzvfnIy2B0jAj6sD5Sru1LO9GZtgBDfnYetvGaPBV
+#yEUAXO1UkHM02XpJGoDncLzkWNSlyq/d+nUS/75bQPREM2Tkfb4Eg6tjlvQdnzdu
+#/jUX2MsD0QvCVMJBIF3B6ybK700XVuHlSmtEH1NFPWAe3XxR6ksU7w0xHywO4VFk
+#hc6gPIWgPEF1yyUSIbfDODZajIOf78nrJppNZZRNB2fDA4uYc+Wzm4ypw0H48et4
+#JG0z5QMrTs7XAXj2iWoy74kvxaV8ZXmknZQTkdHY/Zy55O4Dd8PC4vZLWogluKbO
+#+HRSiGZ8oZoUZZ/LfdATDjLno26OPkWF7l5YuUTx0SfAaYdF4lG7EwxvIrn9kcWk
+#kv2DVvEiToolukkDYSBj7Jedhsc9c/jzxxV9ikiSnG5QLC0f65WCtSdGVvwhAwse
+#JsyL+RQtbTh1NicMaCHFnh2ka6dM61iYtCwE/IZslw9nk8VZVwm6/KoHiZA2kYFF
+#HS8/xJ+aKngfiFm5GTNAFX/GOfYPhQAoLnN2UbTnBzkzIXyNuAuqR7Be++HwhqZv
+#6H0m1iBmcjp5QzWjB09bzwKi/BuXxrWnxX2r36fhh9gVosjXOjdxAK2V7w4Y2QJM
+#KoBXFV3bHGg1/DYNoQCy1Zh1Qqzd9gnT38Vpje+mP5uFLfOLi71P8bc9hSj2bkv5
+#U2d++2lPnjK73kvEBTN/G3s5r5NA54x2nmW0MMSLpwznVnWYFmYBg3+z//VC3q5p
+#UvCCOboqagXvZXQL5WZfVLPSKbhmECMXPbDgo3NcXJWjSmRMvPZAT3g7CrJ4BHy/
+#qvnurVPfLZENLo28/Yt45y6M38LjKlSbIlEwKwF4rje4VDHlwy3mGglr+Adc8DM2
+#PPl1EeXlaYd+QqTds6z+xnDZZSZo55qvOXr6DFOvxFYjNxNkHYwlhsicowA/fZVu
+#ZhTkoTzkwsV1HzkI1UXIighms6DvO42/zlpQ4aUJXJTumlp+k2DtSgBl4NMlp95Y
+#3fokMOvp0ZOHlv2LSN1WStKdP3BepTJWiZMYlk0RQXEOTp+km8HBRXfnQgvtYA8+
+#eKV91MD/yEUiOQ4nRxn+vS0PFMT8J61/HMYmgVJ9G3nMT3Bj85f/JUM7mLGSxSDB
+#GNFB6qlpWFN8LVsvqxqEFAUXPqcvIBnZZUXmq34V2WmKtHXFGELf8aTglW6S2M5M
+#CJeU6UMKg7lK9c0pXgk0iBuu76QPAUTqZIMiludgtsm65QNMV+Q1SjgqVexR6av6
+#Icp6gXoUGW/QwAjiNZjX0cbbCcg1JCsapCdYsbuHYpusS3jqzR55x4iJP7ZR0JD9
+#l37Sc38ZrScK7y11b4iXc6d+oTsAfWATwdYfG5hoZnrpyltgfvdutuXhNZom1/JA
+#nTxCtLml5RifkRQzSuK60RQNfyfkgzpv6CiQ/Z5cc0XY6UHwfvCDUOGKe8yNH6v0
+#X58OxzovrPodCECIdGJTAf66NzeuCUYtToAKWAiCTbubqCcsHjAQhnHHIaARP67L
+#y5G2NfUCUBBwDfI7uHxwVUOCRHYJlEnn0sv3V09RO0Px6x9Cm15Y23m8+Bz3AwEh
+#V/NYm4s3kEAdttNpS1Bmfo20rBd+X72uVojBarF+/V4DOjpt0JT3ix6VkIBUgNad
+#xljlX2soIqLChFOzdOcmZpCmwthXlOMOgnWN0/QBHduRuyglwaXpbyITmOaFJ/j3
+#0q8X3tHePlRZDJnmyTvYVGM8gUuHtn9MUM4oWvdJbzTQ+8qtIP6mm3tlFT7yN+2C
+#GXw5GDvwFo1Jq8XRrHjXy6FLGiczyesZLjxgs2k1FppM9vDImHdjO27Df4i2WZjE
+#CH2a4OU0INGXZIIWgYgcW5IE06EpBgw+WBlbBkXAwfsy2l2YjaHm1TxVDcPsiikA
+#7S3QERUCfiTZyg1a2JirtZAdrbujsarOp1wSSqFLmkfSvl1SAN56WdckjOFZ+SrK
+#qX/LpB/9QRSdLMtFtt+bJ/8sPsXYXBm0QLCw255hdPBHywimNkroJ0f9BXwTz7EW
+#qkgAGmqVoB49eZslfG7Kz6QE2hSJ93XE7EISDsGcu/kzfAfPIx43nVvMpr3Z+tDM
+#qgLOxGZr+WgIsI6fk1EqwRP4Tcdvsc1a4aAXjkq8PoGPecOYl/FF7a3cCJi/Igzk
+#7P+tyvrOzm1og61CV7ToJ5Y1ET3zsk+N+4EyYcDarc5TU6T9fgNpK1WrqG3o30PM
+#r1heUNXbbQ6DfqRi7+TCM4rG8EtFpnXkVGzDy0pYDbRl7kJ6GM5w6O2Z5lA5y/0r
+#zvA2I6QcXZm5O75kVKb3TJU3G0lo2d0Y+SZE7PSNNserBkxSfZdA/LDDEiZYzIDa
+#mXfVgSX3XnIZP+NBU85Tbx7d/H0KdpjixTwPiDyuawlYYiML9RAPwMK/esqMHo4c
+#qX6LQYTnkhnAbIVl/tYaTMrbjHaKZ0GYrr8yXVPQo3m9zYXrrJ+BoKwQo/be9RuO
+#SVK5AVNr4KwnPNajnFbfJuL+s+YnQ6yaj7mDO97VeKQ3Vp08T0WsiA7Tu9u3OwAT
+#NOlC+7bhSbKBk7zHawbHHve3m7HBR8sHev8QsViU/9ZF48JV9NTNSb8HUDWkmXLL
+#TlpFsPsy5V2mFjxkxy7SNl/jOI/v+3FAMnRvMTyVf3W2g9Z30flFRCxJv4wabo4q
+#CJMXQOWOTeW2tI1CWcY4nTKXceD57F1wqiqSs4Ej+B57t9a4Nnzzjo+HM4ZLh3dx
+#VFZTgj2zIrSEgrdBckJWq3mFj850d1k3lDiiP9bgHV+HptFRfDSKtXRn+8totBry
+#9N4rrWDnmAyuT70wFmtmdLIuEkWM18n53J93t5WMLKMcbBNb3xc9f0ijeNqD3zFc
+#rrWWHMECiyTI3R6axOG5f7CiVgZbbprudrzeMUGrLvOyUc/9PObmm/6lGTFpZuPA
+#xxcYiDi06XSR/Oaryu2NAK0CxghNe3fbNKspXjrj7C2fRUBTH3pXZWtg2YKGoBfa
+#Rx2YF0UfaxSNNUYnXkVKgoN/Hn7yA9vCmqu2PNcdEeabFu5hrDYNC8r1IDfu7Zb9
+#LknILbzhJJQ9LIIUgyzMR8VpvmdkTGuGCXDWugH9Dqu+8sjMe4fxCe6NBV37jmo+
+#EwFLekdMP/ZSEszaYD7xf9+GBw3I4zGmMrCbt1ihDnA+a1zYjFajf3xB9/BOc8UL
+#TNtukwcqLuxytYwsBgLh2xPZNKO+48Jji9hxZ2Ll9Kh5Sf/mhnXGs2xYBC3c3iWn
+#nFujJcCTY25jt1QKlwfai6TuP3WjFF+Qj58E5puy0oFCjCRTO21RcAqU835xZ5lX
+#MgDjI7OGk8UpbLN8IhjUzCxe49zGJrApQuSOe5k+i1uXbcHmANJd029l2MLxR/1d
+#3+zXom/BnGHw7PDmZKzg2Et6eSMyl9gfWEJkUNPzU68x30CXgzhGy8JYBmrQTw6Y
+#rIrtUzZZSbenCHsM/6z52INa20YRaNwDHGpdiuMQ0PJgkOTjuNKnah8+iYqbaUVp
+#jSh64eUG4uO77sWFsvP2ptBO1ajXTbwLoOrogELSPKXF+jJ0xjWcnfudBgIjLt8w
+#PpJamh+SfXPKDHHlNzvWw2b+HxzlecaV/BEkwYb+4HklsT66sTajbKbfOpFbvWfq
+#jS+bA5aqLufZ7lR3Jbov0gvB6eZJiHHvXSYxkYqpqFUjYHnBRXIgJpMoC6BVB5AT
+#Co++n7odXIkyz/Z+Zq1UgA3RhNoisxHqe+2b0GH01GBsBPlwDe8M3NOtaR5RATiw
+#xjbyv3Kwhgx9jya7uSqOwwtidgzktzPzktagSJXtZu/G3kRRn3ddwiYCFxP0RVzi
+#Cdw6/Nyt58i3QScNHALNWq0HA37q4LTrk+NFrH97uaUHIvoCkvX5InizDHJJT84P
+#g46urzqMUibGt3+X1+IPjQSs8db2zhKqjB7uJ0a1Z0LP7Vc4GBwzWun8SoLlOUTx
+#p6R6itGvVrAm5guZ8Y1SLd9Ljb5Fq4n6OnHfNHBFJJV2v8YXGD7C27I04wld02vO
+#MnE6+bqW+hqXTWQh/w+uzZUQgIswcEO0KrN/fwfKepmkMdDsXmzdssNOFSwXamrB
+#n11N6FyR0sR9iIY7O6hzNztSI5dLYn8zEuuUSXqI6zJkyT/lDuG2F49VW00daZOA
+#xPyzFgZALVsrWRIsP86pnjUDuPBJNup9RfwyXfNgq7EVw6NuV7qiiYBaLStM7VEt
+#QjEv5NZWi/e43w812wNqC5iAjMt3p5IY5FqXi1ZGZlYg2XVZmqatW8g95i8Sr2t4
+#znpaVvmSkagroMWIdCOEC4nOseYyuPtSUerBxxmTzfZ5ND/uQexjTZ9HZmB18USF
+#gB2eb8UiWMD/GigTpXQgNU9Xxwsk0t2uOkwHWtkJOcbbC9GAqv+6cKd0/D6cHefP
+#v3EJ/sQCNNIxTDBTwhi60ZkysCm9RC43qB7EO/JwX+2sdHLVMzkO2MDxO0E2zW+h
+#1B6PIKMFQqJ8HnQ3yFtpsqfV2Gke9oJr6YgSSgpExA31E+32irOAjygcweC4SybL
+#jE37BhxcgdxNIZKMeetywRBHIQc/2zX0bOu34RXeda5BBqwIw04Uz4QigsA9/9+s
+#LAWZvDkyvUwg+dCZ0nvl1wVO2IBNV0hqO0GP7t4SHn4IUYeCqSg08vwJk2DO0N+g
+#/jKiBxzKy1gFGYdd7B3/Hv0koMdPx4vPTr5OYS4gs9xXCUtLCjVlz0WG1FffBquh
+#nJACm01muKwRs2TyrL+Yw6di817qlenK/FW4btysg71gcxEk5lxXqJTcVCimLQXO
+#L+Y9sIZ6rjYMT8ezznh3UaY9UqIEpVETT0X0Ipmktt93St/dSO60E0amVI3Cyaoj
+#0HC/s/TbH2nXv6s9T8WDHJiv4/xb+KmZwWkTFxUoxvPQ8H4fSDydzpYbWNI0Ifcl
+#YEVs5MpbG5o8oKRR83qILdI/CL2bQkcq+uOLU9lfFysBQ/cRt7NOVQDP6xxVwe0j
+#dQd7P4uAg4yZDV+97szYGGjibjqr4dOD48XkhsXgQAS7IoNZPlOz/mnJ9h5l71g+
+#qJ50mO2k1sx5OFzWLKY7eWNLpPdkXIQrH+nrD9nFm23b0hF08xkEvxlgAyNGcaek
+#Lv6ZsLvdjicmw+FCocMcZoBrJsgIxMR76vh5AXspq6kU374evsDURA8ly20FQapN
+#URdzicYl8dqJqtwGDQcr2tFV5kNu/vVRoD/GSl22RTXKKLGiPCJ31PzDWdhxFErU
+#Ve+Zdd0zeghD8eL3xQrONK2ifno6QXsj/zVClf3w+C4BJy5EWoentcjVmM7f4glB
+#YX6vz9L7GhxxmZzf6PwAAg0OSk6SpqfM0y5HTZqgufwaIyldf5GbzuPuEjJWWaKw
+#5QAAAAAAAAAAAAAKDhYeKTA6QQ==
+#-----END ML-DSA-87 SIGNATURE-----
+#-----BEGIN SIGNATURE-----
+#MGUCMQDZbWBE+lcjDZBpiCA2kc5SxfjRbZaNifXU69Cce590dv7Nohfz1fVIDDYG
+#ER/3W50CMGcKxZXg5WjHeuPxDSPbjhAmqtR3F1Erp5ESj4xbA4jb7Ll/qSRz9Q0G
+#evRNBMY2wA==
+#-----END SIGNATURE-----
