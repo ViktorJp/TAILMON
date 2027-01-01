@@ -1,11 +1,16 @@
 v1.4.6    - (TBA)
+          - MINOR: For your added security, TAILMON is now being cryptographically signed and
+            authenticated using an ECDSA-384 and ML-DSA-87 key. Top banner on the main UI should show
+            an "[ok]" next to the version number, and more signature information will be present on
+            the configuration screen. As always, if a signature does not match, TAILMON will not try
+            to update itself.
           - PATCH: Fixed Tailscale going offline, or keeping the old setting active, after turning off
             Exit Node or Advertise Routes. The Exit Node, Routes, Site-to-Site and SSH options now all
-            wait for a keypress at the end, so you can read the results. (Thanks to Mike Beaton for
-            finding and reporting this!)
+            wait for a keypress at the end, so you can read the results. Thanks to MikeBeaton for
+            finding and reporting this!
           - PATCH: Added a Beta option for scheduled Tailscale autoupdates. The setting now cycles
             through Disabled, Current track and Beta. Beta only installs newer versions and never
-            downgrades.
+            downgrades. Thanks to Wheemer for that addition!
           - PATCH: Improved the check for new Tailscale versions during autoupdate. If the latest
             version can't be determined, autoupdate now stops and reports an error.
           - PATCH: TAILMON updates now download to a temporary file, and are only installed once the
