@@ -1040,7 +1040,7 @@ tsresetc()
       echo ""
       tailscale up --reset
       echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: Tailscale Connection Reset using --reset switch." >> $logfile
-      resettimer=1
+      tsup
       echo -e "\n"
       read -rsp $'Press any key to continue...\n' -n1 key
 }
@@ -2617,8 +2617,6 @@ accroutests()
       setipforwarding
       startts
       tsresetc
-      tsup
-      sleep 3
 
     fi
   fi
@@ -2673,8 +2671,6 @@ sshts()
       setipforwarding
       startts
       tsresetc
-      tsup
-      sleep 3
 
     fi
   fi
