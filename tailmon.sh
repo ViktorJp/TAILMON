@@ -2478,7 +2478,7 @@ exitnodets()
       stopts
       setipforwarding
       startts
-      tsup
+      tsresetc
 
     fi
   fi
@@ -2562,7 +2562,7 @@ advroutests()
       stopts
       setipforwarding
       startts
-      tsup
+      tsresetc
 
     fi
   fi
