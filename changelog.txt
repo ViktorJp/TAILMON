@@ -1,4 +1,4 @@
-v1.4.3    - (TBA)
+v1.4.5    - (TBA)
           - PATCH: Added a Beta option for scheduled Tailscale autoupdates. The setting now cycles
             through Disabled, Current track and Beta. Beta only installs newer versions and never
             downgrades.
@@ -19,6 +19,7 @@ v1.4.3    - (TBA)
           - PATCH: Fixed the -bw switch, which had no effect. TAILMON now displays in monochrome as
             intended.
           - PATCH: Fixed log trimming entries being labeled VPNMON-R3 instead of TAILMON.
+          - PATCH: Various bug fixes and enhancements.
 
 v1.4.2    - (September 16, 2026)
           - PATCH: After a few reports from the community (aka @jksmurf), apparently a recent change in
