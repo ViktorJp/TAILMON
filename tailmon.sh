@@ -1,7 +1,7 @@
 #!/bin/sh
 #
-# BACKUPMON — Copyright (C) Viktor Jaep
-# Licensed under GPLv3 with additional terms: see NOTICE.md and TRADEMARK.md. The name "BACKUPMON" or variations thereof
+# TAILMON — Copyright (C) Viktor Jaep
+# Licensed under GPLv3 with additional terms: see NOTICE.md and TRADEMARK.md. The name "TAILMON" or variations thereof
 # may not be used for modified or forked versions of this software.
 #
 # TAILMON (TAILMON.SH) is an all-in-one script that is optimized to install, maintain and monitor a Tailscale service and
@@ -26,7 +26,7 @@ unset LD_LIBRARY_PATH
 export SCREENDIR="${HOME}/.screen"
 
 #Static Variables - please do not change
-version="1.4.2"
+version="1.4.3"
 beta=0                                                               # Beta indicator on/off
 track=0                                                              # Stable (0) / Beta (1) Track subscription
 apppath="/jffs/scripts/tailmon.sh"                                   # Static path to the app
