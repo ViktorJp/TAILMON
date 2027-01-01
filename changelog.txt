@@ -1,4 +1,6 @@
-v1.4.5    - (TBA)
+v1.4.6    - (TBA)
+          - PATCH: Fixed Tailscale going offline, or keeping the old setting active, after turning off
+            Exit Node or Advertise Routes. (Thanks to Mike Beaton for finding and reporting this!)
           - PATCH: Added a Beta option for scheduled Tailscale autoupdates. The setting now cycles
             through Disabled, Current track and Beta. Beta only installs newer versions and never
             downgrades.
