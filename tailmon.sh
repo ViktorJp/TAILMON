@@ -24,7 +24,7 @@ unset LD_LIBRARY_PATH
 export SCREENDIR="${HOME}/.screen"
 
 #Static Variables - please do not change
-version="1.4.6"
+version="1.4.7"
 beta=1                                                               # Beta indicator on/off
 track=0                                                              # Stable (0) / Beta (1) Track subscription
 apppath="/jffs/scripts/tailmon.sh"                                   # Static path to the app
@@ -69,6 +69,8 @@ selfsigstate=""                                                    # This copy's
 selfsighash=""                                                     # The copy of the script that selfsigstate is about
 selfsigrestart=0                                                   # An altered script was replaced, so restart into the verified copy
 inmonitor=0                                                        # The monitoring loop is running
+statusflag=""                                                      # --verbose, when this Tailscale version has it for its status
+statusflagver=""                                                   # The Tailscale version that statusflag is about
 progresspromptactive=0                                             # Tracks the monitoring prompt line
 laststatustext=""                                                  # Last status text drawn on the prompt line
 lastinputtext=""                                                   # Last input hint text drawn on the prompt line
@@ -1445,6 +1447,17 @@ tsreset()
           echo -e "\n"
           read -rsp $'Press any key to continue...\n' -n1 key
       fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# tsstatusflag sets $statusflag to --verbose if the installed Tailscale ($1 = its version) knows that switch, and asks once per version
+
+tsstatusflag()
+{
+  if [ "$1" = "$statusflagver" ]; then return; fi
+  statusflagver="$1"
+  statusflag=""
+  if tailscale status --help 2>&1 | grep -q '^ *--verbose'; then statusflag="--verbose"; fi
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
@@ -4072,6 +4085,22 @@ vconfig()
 }
 
 # -------------------------------------------------------------------------------------------------------------------------
+# restarttailmon restarts into an updated TAILMON on its main screen, using a SCREEN session if Setup was opened on its own
+
+restarttailmon()
+{
+  if [ "$inmonitor" -eq 1 ] || [ -n "$STY" ]; then
+    exec sh /jffs/scripts/tailmon.sh -noswitch
+  fi
+
+  # A monitor that still runs the old version in its SCREEN session is told to restart as well
+  if /opt/sbin/screen -ls 2>/dev/null | grep -q "tailmon"; then
+    echo > /jffs/addons/tailmon.d/updated.txt
+  fi
+  exec sh /jffs/scripts/tailmon.sh -screen -now
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
 # vupdate is a function that provides a UI to check for script updates and allows you to install the latest version...
 
 vupdate()
@@ -4139,7 +4168,7 @@ vupdate()
               echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON update successfully downloaded and installed." >> $logfile
               echo ""
               read -rsp $'Press any key to restart TAILMON...\n' -n1 key
-              exec /jffs/scripts/tailmon.sh -setup
+              restarttailmon
             else
               echo ""
               echo -e "${CRed}$dlerr Your current version has not been changed.${CClear}"
@@ -4191,7 +4220,7 @@ vupdate()
               echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON update successfully downloaded and installed." >> $logfile
               echo ""
               read -rsp $'Press any key to restart TAILMON...\n' -n1 key
-              exec /jffs/scripts/tailmon.sh -setup
+              restarttailmon
             else
               echo ""
               echo -e "${CRed}$dlerr Your current version has not been changed.${CClear}"
@@ -4246,7 +4275,7 @@ vupdate()
                 echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON BETA update successfully downloaded and installed." >> $logfile
                 echo ""
                 read -rsp $'Press any key to restart TAILMON...\n' -n1 key
-                exec /jffs/scripts/tailmon.sh -setup
+                restarttailmon
               else
                 echo ""
                 echo -e "${CRed}$dlerr Your current version has not been changed.${CClear}"
@@ -4299,7 +4328,7 @@ vupdate()
                 echo -e "$(date +'%b %d %Y %X') $($timeoutcmd$timeoutsec nvram get lan_hostname) TAILMON[$$] - INFO: TAILMON BETA update successfully downloaded and installed." >> $logfile
                 echo ""
                 read -rsp $'Press any key to restart TAILMON...\n' -n1 key
-                exec /jffs/scripts/tailmon.sh -setup
+                restarttailmon
               else
                 echo ""
                 echo -e "${CRed}$dlerr Your current version has not been changed.${CClear}"
@@ -4562,15 +4591,22 @@ saveconfig()
 # Remove Maintenance Mode file lock
 rm -f /jffs/addons/tailmon.d/updating.txt >/dev/null 2>&1
 
+# The tailmon alias already has -screen -now, so a switch typed after it is used instead
+if [ "$1" == "-screen" ] && [ "$2" == "-now" ] && [ $# -gt 2 ]; then
+  shift 2
+fi
+
 # Remove color before the update checks, which build their banners with the color variables
 if [ "$1" == "-bw" ] || [ "$2" == "-bw" ]
   then
     blackwhite
 fi
 
-# Check for updates
-updatecheck
-betacheck
+# Check for updates, unless this only opens the SCREEN session, where TAILMON checks for itself
+if [ "$1" != "-screen" ]; then
+  updatecheck
+  betacheck
+fi
 
 if [ "$1" = "amtmupdate" ]
 then
@@ -4610,12 +4646,14 @@ if [ "$1" == "-h" ] || [ "$1" == "-help" ]
   echo ""
   echo "TAILMON v$version Commandline Option Usage:"
   echo ""
+  echo "tailmon"
   echo "tailmon -h | -help"
   echo "tailmon -setup"
   echo "tailmon -bw"
   echo "tailmon -screen"
   echo "tailmon -screen -now"
   echo ""
+  echo " tailmon on its own (opens the running tailmon screen session, or starts one)"
   echo " -h | -help (this output)"
   echo " -setup (displays the setup menu)"
   echo " -bw (runs tailmon in monochrome mode)"
@@ -4672,6 +4710,21 @@ if [ "$1" == "-screen" ]
     if ! tailscaleready; then
       clear
       monitoringblocked
+      # With -now someone is at the keyboard, so open Setup; an autostart at boot just ends
+      if [ "$bypassscreentimer" == "1" ]; then
+        sleep 1
+        exec sh /jffs/scripts/tailmon.sh -setup
+      fi
+      exit 1
+    fi
+
+    if [ ! -f "/opt/sbin/screen" ]; then
+      clear
+      echo -e "${CYellow}WARNING: The Entware 'screen' package is missing, so TAILMON can't run in a SCREEN session.${CClear}"
+      if [ "$bypassscreentimer" == "1" ]; then
+        sleep 3
+        exec sh /jffs/scripts/tailmon.sh -noswitch
+      fi
       exit 1
     fi
 
@@ -4683,6 +4736,7 @@ if [ "$1" == "-screen" ]
           /opt/sbin/screen -dmS "tailmon" $apppath -noswitch
           sleep 1
           /opt/sbin/screen -r tailmon
+          exit 0
         else
           clear
           echo -e "${CClear}Executing ${CGreen}TAILMON v$version${CClear} using the SCREEN utility..."
@@ -4773,9 +4827,14 @@ if [ ! -d "/jffs/addons/tailmon.d" ]; then
   mkdir -p "/jffs/addons/tailmon.d"
 fi
 
-# Check for and add an alias for TAILMON
-if ! grep -F "sh /jffs/scripts/tailmon.sh" /jffs/configs/profile.add >/dev/null 2>/dev/null; then
-  echo "alias tailmon=\"sh /jffs/scripts/tailmon.sh\" # added by tailmon" >> /jffs/configs/profile.add
+# Add the tailmon alias, which opens the SCREEN session, or replace an older one; an alias of the user's own is left alone
+wantedalias="alias tailmon=\"sh /jffs/scripts/tailmon.sh -screen -now\" # added by tailmon"
+currentalias="$(grep '^alias tailmon=' /jffs/configs/profile.add 2>/dev/null)"
+if [ -z "$currentalias" ]; then
+  echo "$wantedalias" >> /jffs/configs/profile.add
+elif [ "$currentalias" != "$wantedalias" ] && ! echo "$currentalias" | grep -qv '# added by tailmon$'; then
+  sed -i '/^alias tailmon=/d' /jffs/configs/profile.add
+  echo "$wantedalias" >> /jffs/configs/profile.add
 fi
 
 if [ ! -f "/opt/bin/timeout" ] || [ ! -f "/opt/sbin/screen" ]; then
@@ -4903,7 +4962,8 @@ while true; do
 
     echo ""
     echo -e "${InvDkGray}${CWhite}Tailscale Connection Status:                                                                                   ${CClear}"
-    tailscale status --verbose
+    tsstatusflag "$tsver"
+    tailscale status $statusflag
     tsstatus=$?
     echo ""
 
@@ -5072,109 +5132,109 @@ done
 exit 0
 
 #} #2>&1 | tee $LOG | logger -t $(basename $0)[$$]  # uncomment/comment to enable/disable debug mode
-#Signature: sigmon/1 project=TAILMON file=tailmon.sh version=1.4.6 sig=ecdsa-p384-sha384 key=sha256:373d67903a61dcaf45cac1bd1af69561a24f1497a744e8cc36b732b124cf995a pq=ML-DSA-87 pqkey=sha256:18a1b9ba7caff5565121beb48df032863c94acce406b3eb79374b04b8ade50de
-#Signed: 2027-01-01 22:26:35 UTC (v1.4.6)
+#Signature: sigmon/1 project=TAILMON file=tailmon.sh version=1.4.7 sig=ecdsa-p384-sha384 key=sha256:373d67903a61dcaf45cac1bd1af69561a24f1497a744e8cc36b732b124cf995a pq=ML-DSA-87 pqkey=sha256:18a1b9ba7caff5565121beb48df032863c94acce406b3eb79374b04b8ade50de
+#Signed: 2027-01-02 01:05:44 UTC (v1.4.7)
 #-----BEGIN ML-DSA-87 SIGNATURE-----
-#3JM0DUheaysMIeKGMDDrb2w0kbSnTHWgtMEoeWdq+DDzK8GF16ctcypprb1D8VFH
-#hgfiiKMH/bKltecmd+YS3nn3j+s4dSvsDn2q18+hKWd/VaEMzEht57RXCZRI+/XZ
-#Sj+tOSGDWhePXnDwAN9+iCT1aSvcvRhWAhzn46s4Cg/kIF3LRwqhKPkzNCibqym4
-#xBbPk/DtniR907znJ1Ic562yy/SnctHRvb8vpZTYqN2L7q782kIUdmftV/cXQt1Z
-#ARMZxiUITDMERU+8H8ItIQ/Xmb+5FwUSSpAQQFFw9nYgvP9uGfBL8e+nScLMzITg
-#YqTOOd4VelZ+j1C0Whs+qc/tjYj41MByjAEko01qaiGfuWTubKb7ZrRydPRKBcnQ
-#kbjYqDfNz/pgCZhH+JCn7PZ99nizdn9FoflbjFxMdX/GFMpRWIYFoiioF9dlTwA3
-#U4kjiKfHmuzJ1jzmeAILaLdUZ0bKY+scynYN/6N5ggjKe+Sc7J/95N4Q4/y3L4aw
-#lUbzbM73ViXGlMqlShPKc24Hi9wM/CQjF2pk2NTQvjFaMZx4AiB+lsTmjxAln5q+
-#vZmp5LmaHi6u0Hux7YqwCi+VtTaSrbOJUb/GRiAXeOJnDt1xUug0p1ZGY6MH8pRe
-#E5Lp4IJF54bM1QCWbdb1oThiVQsVxi9TbDbxtgM71KVqID9KwXDyHBKgLKruT2MY
-#BWQKUoRAoQWOT2rBRIx4Z3LMmuOTWllBVaiZFhvh20nRPmtWABZt0nJKQYTiQ6ns
-#UABgjUAS2WHc1gaUFmTMh8ESk4IVPJ5a70qLWYxAWVebAoo1i1opEIAZ++wrJHoF
-#R+fHNd5IkgwcXPb2ittJ42nASnxR0yjO08pD5boIAXdS8jhHYlaL16j2rBmWAj89
-#UMOzGCIxiJ4mFNIIHSZncpxdvkbegNSOH5gERse/mBeLgR90VQWJme6cefd1lSOt
-#K7ibhPKyqWdf7aAgpv34p6WOwiW56ShKhZVUE6iAmIEOWSjaC7eNlMkkuTTZziIX
-#xj0A7ktTQ8dsPLfZzwt7SnAr9S7HIb7T4TPmG2wI+4hRQNX4MwaMZz8BdQs87aoC
-#6xKVJaJV9Sti6AwxznL85lPSo/ij9PS7pBV1YVeKMwLyjyvmxAW4pOE29cZon/7V
-#i7LZfRCm52ZAQw3fkpaM7gNH1XH032M/dVM6SfS4r5QV8uJ+tKoosWUjXPub2Grp
-#pBy4jXrzGny2sOx4gqjarBd4LXONe8ZlQ2+yykjGn7kfa6KMs1dgWjUHfSVPyC03
-#CzABRQ1XLvymFSIgyu6VE7RQqvzhILqS3qg5PnpRh6ziIVHL8ApIl8B05bAv4B3q
-#S/US9BIBmi4r05H2lJZcmBMi03CdT4zHfEOJi8ZXoJErx0gSr/uvRmGtJbh0TNpr
-#Iezfe6QG8PH0PI+u0C7/Re8SAAlVtmBNeoZRz9bjOMoLB2e5g4Y/+fVA9V3kV1ps
-#NSllUyFqWF3HNUOQd5plgA36fTsX/4iZfOjJIl2CftIim3wcYSN0RzFOdXPZM6gv
-#T+1V1L7Q3DzVMm5uOPndMjPBVWz8FvWp34wqrMZmyRL3/2VxqmxJejG5zbWKB7LX
-#B/Tq7zJyUVUcCA0fduV5UwKNPM4vQlKCzBm7cmhd0uRQ32AE8tog96Stp3h7ceao
-#ma/qiwm1exr/Y+by9ks1nbcH4/xGJHI6d4C+gCT8+YaNL0eTE5giHfxIDhnBIPrz
-#Gz3XL8dIk7sUB9PwLB495Qq9zEQeNomaC8HxFC/gNiLhIez/syrkIcZmEou72lh3
-#VDaSoriNHupGcRSmSQdPaR1ufqCV/3zn5mnf0ycQzrdekV8907kjfl6GJFcCWk2C
-#SS+NYY8LdGnktGBFZa2T2GMF66jQO6wmjsdMmy2ygWC/7ubUf7oUIHJB8nCBc3+U
-#bc/WReVta+IkpGP41eI+EJ3JBglztftRqKzq4ayRsEkk+V9hfUF3zEk6yjF+Ddbr
-#TR28aLOeImHu24oFgDMNAx15qS+afirWjUJvJVxW+hirLoFxx4tdIqdH1x64RRts
-#zB0HbWBz2n6yELo5EjOHcgdbOK+0yCIzkY6UsZ5ZDJKaYaV6AeQq6XSpo7iiE8yd
-#4WG4/84qzLYsjlQtKbygKkula1K/iIPP9FxULY72U9scn7ZncQEGmaeWhZ2JUL1j
-#QT8uTg2wW/YVF1OYLntN5mEq45sJ/SjcVMk60BBB9RpEAnv/gNUUO9N2D94T9Vsg
-#SurUlRveZQFtPcccD5K9AYjQiLfWdMARZQOeYE1K53o2CW+HSxwi4IrabYKjtwCf
-#TsaiuGO15pESSjcAqNlHtBfv2TZ9VRXqO6shdxi4B1odBSYRY/RvruhEHQHTbYVZ
-#N1dfIn2KdKmpBHINnuK8yadeDpzflAzVjww6VrzQ75vQ3+vEV4bnl9TY9r1kDifL
-#QF4WikUY3cOuAI8frjctpyfpK0QG1YOSB7CQDls0gmICYDvOcMuoUc3+p6FxYp/d
-#v7KMxU5ha1pPL1VAWyrAvXZBeTG9cFfJ/cv9TcX4ULoBBA4WANpM77BGygJzMlXH
-#71iFjP/ckqBg0BweA+vkyhxiphsoiPYHMD8Yg2anvS5oUeeL0n5BJtS/Qm2mUgUF
-#guX5UyvfFa5JK4z4D310N5qfi3PD9/N+dBHJ/cuo8ug50X9O4s0gz3gP1VxhpjGm
-#Rryq74Lf4XVaCaP/d2VRU0Kf9aFsXLLxUupCpKsLs1plUHfQJGRFXPQgPb+mXd04
-#6W2JdJI6mmD/zHtsXHxcGdzPHOUEFTVhbsWBrrQ8RyZOKnvtUDw5FeH8QIf+oe2h
-#9HrK04yfhwOazedgwgm9x3oV4VUCocSWX/E8f3jJk6UrTd8JalyE12YZMHCzxHlA
-#dCzCkuYge1FT+Dr/Wu/RNbDxvTa1T2sRoXgFTJU1QhaPy1wX7X4iT5i8GpkgzLQ+
-#VvGGJr3iZk/et9ghy7EHJ8kykOTVqBvgxPaURUjmt4sHo+hrA9ooSyUWuXEkoHvB
-#wpj/jY+H+2qDfz/p8vfd5N9voEMkJza5d455oZonfMwgbOtghaGSJLIRpkN2SBUs
-#4P4C0MqZLQ/uIadGOioUi/aPuB323uBjR+3ucVd5XeLHJErVpmfYOVv51Jlm/R+j
-#jsodVPDgPzvLATRQ6spJB3Gi9c5hROkzn3cY86BuvwDsNcRzQUWW6chRdfUykdPv
-#/kMGk7x5SkWvckoV8RV2g2t5MfM7sY4qm2lSURh6DYwVArrRACIoTIIzUE5t6ALE
-#UMB6U6bEhpxUlp5lGRRqfpJwTicrGFDPGV3THh4sNU4m49ivypU6IfHCgD+CDwyp
-#+/ikVuFv7A3IfGLQZgwpfbah4YNz3L55A3+YAP89dp0wo5lwAtQx7NWUsEU0JmU7
-#WO9MyrR7ckW6pdb8vdo37wNEVVhoFinIgq0u7ruVoRl5UYIiwEdEWh76fS8fqMyd
-#Ask5qWbC78nxkApzJGVoXT7UdFnskfZcRab3JdUIkaMoUsmIFLGHu+gcyTN1nB/E
-#ItysbRhg3L+0O7SmpVP8hnMsEN7dY6mxDiQl8O2CjK+/IwQaCv89ACOitQ2YGj5M
-#3kFyklkKwZUIwUM4QXI3dHVssf1tp7NAw8S6uIaTJswj74fuOieZ/gTrJBBqSlPF
-#mxIi6BxacoRQ8OAnki5awDK096TUMo95MA5lFjgBDm0mAWqkl3yEvXiWE9FSKa2T
-#pNnffv1vMAYQaAJecM33GsOpK0pGxrgYvRXvxSXPnJfWJ1q3Fj3klhkOK7WlLI5W
-#ofKLZwhu6ruAV5gbSdKmSv7eDVmZcBh4uEBu9X2DymYRg0OF7sK3PF3Zehoo7wSy
-#EMfyfslX6oe5skZf3qeydxpNkNJ0TfhASrQH2bvif05C5J0sUUBl5CsaGzMCzocB
-#k6vRhtoYVv2BCm+YP4NU/KbDM4Xyi7YNK+WA5zqQxMNQpX1q7HLAv6dA8QYFFJOc
-#S/zeM3qhaRm8he7JpQFVrUy1GuAas01yKhANPEj7qK4GW73wxCxQ4OOfz37hCYPX
-#8TQw2GnF6M3hkaxQUKxa9ZaDIzhao5Gf0qKzcrukI2DTpLqHtP9Qw6tHZ3VhEmPi
-#Ozt1/LKySqliR/WBClYggrcgYSUAPYgYMnrBACZ1laltNVg1W8bfygGJOAz2alH7
-#iBTOvdq0IYA/zGmCaeR4ic7B3qNsv17gvZqybHV44ZDQPqR6/Zw8UYFhocNu1CxR
-#49KfqejrcZXQWdC+I5AFzYV35/hEqOK/+NbqHVVY0Sy9Ibfqi5mo2QgGRx6IKE9b
-#+DrP8BINXIgut+xbRBDbuOCcZyzlJPV8XzGyD0juIJt1nnd1PXPOVzYYdsQXW2z/
-#fRgKJcqWpAAkcdg6SkGV5yau5zp8ZUDZWL1DudHlJbIeykwsrQHyjAia4BPTbiFp
-#8kSZquvjKDtdocxs/Hwe9/uciIB9qC5BmtrUq0zn5SuJro/OOCkplXmdQlNRKVlo
-#XbFaXtM0PNOXw5gdfj2eUnYLyuUaHvdXSjbfkJeNcBtk0ujH53XeRqvpb8xt1iB5
-#oBNuxwcGsIg5yxx7nCX0d+iHRDHwrznUYfWxg7EKNYLRihtrNKs3iZzeEgK5r8Ew
-#z/rlmL6zCpXd7Cw/qiW/fgqCINGfFXI6lE2n/Qmvjr3uIbfxQvtfuLOStrOIGUAL
-#xIaf7AUZCz1oAOgury9g3H6l7s+GWR0isb3P8OXK7c31s/xRtxHC/KHNEsAZo/eh
-#h6SDQEsXMwDkVY8lv8fWK2Mo4BD/Zatei8AIOgVrJO7aGDzLp2v3vtiE2vdG2rnb
-#JFDiL7pTOrPOb3PxOHbSIsWlRsGmp+zY5XdJn6HkyxzYa9ln4I/Pakdk03+LTeZv
-#qMWLudw0QZC1duYyc+ufsbtuM4CqSWI7W8kEx7FAL9bzYkattoUO2d/aMKdobIO8
-#W3+4Qw4PsIxMsmn7fBdj0PIFkRtcHIr5d7UvqzJ8uuWDTO0XEiDldkfz4ZWJhJpP
-#fv4S/xPva6KSH41sJCWHjRurosvAzX2rhrYiiS0fdNS3Y1v2vvmLcM4wsT1Ble6V
-#UMPq4yhrKjXOscnwZI/0yvPrvQ9c9HzUdVtEzobPoIMmUgnwm6h4ugNE3gewi48l
-#hlvhaMhfOp5LscB4a1HmIq05GAWy3Qm0o6pl2VDZyBC6dk6D+mJDon7YTAtMI6Dy
-#nJC3A6Bk82nwsK6LepuNSXax4pLWNvoZGcZyQSFVdZTG+5+JSTIdMfWIJ4E/R4+W
-#A8iQyEoh/V5ViurU0pJCOI0H8ARmIofwjiq4Fqim2lLde0RlBsIxri3vCH+8HWsy
-#O704MhecGkfncyMqqVwlExIp//cTpWU+eq4nZAVdp0pCZNYGWmlsDg1bQ2IUuExH
-#QLs1GCmhNPM1CRx1SqsF2ExUvhQtXL0i5NJlVE1dcCJLqE0z+elqqRmZQxmY/1h/
-#tj1HYparj5vW+G8P+WxmN3HkAFrwtWuvBhBn33vxlSTmht5RzU1exGsVGUfZAdyX
-#qXFawgTgfKdWvzpQC2f9yNYqCZgQqBpLTfjpUmeZNvE2xUCAg2AF8gy6yHB6bT19
-#5HSe/VtIRCNRzCfGoyStCl0iYU93ywrHFVQcz6PLTKE5mvvpvuJFWKINKneMriRu
-#2YxpZvrfZlX/xOMAaiguMrO1FGBqqYo6C+UUjErI8rSqU/u32C1TLurxJkXGwva8
-#ET9mkY5jzOnSrsldKUap9kPng4v7EJ6mgYNU6VUXbI8LOHQDRmnUo2ewX7+fhP4V
-#zc12Ysvlp6SJAOQQLS3txGuW3jIcxXkDcZRVL0N5WKBEgY/8zAFGAu6mfs9hUfXY
-#Q1n/cq1ZWDmXG2E8ZH/JHQ3nODXH+aiHSOYQJDsuDAe+ecqsgFWQcQnnJPT1YQsM
-#fKEP/8WAkgnoW+SPlZVHQdAhwtCguEcqGimwfG7iO7tCHfuf5gB/tMUUQQWjD2Al
-#6YOO2HHjm4YFmch7kvrQkx9kT7mT6H30RuWNVGpZpQYGxFrsLruuju7Wjx9zUHFC
-#4NkwoofFDI6pk9fv2siTGzM012lFxPgds1HsVy9CATUEnEVNbtDy+i8DJEBJnaLS
-#7P8bI3t+o+ft7wJtiYqjrsUPKkBac6rT2PQQFXeM/wAAAAAAAAAAAAAAAAAAAAAA
-#AAAAAAAAAAAAAAACCAkSGiEqLw==
+#+j0xWPI46h8391s+DASA3ym8U/Ih88hCFhkcgLRTtyINkXqasCSKAgvmzkBVTAs7
+#+c29BORGv5Xt5AwHrXQ4nGS6DifbRLBS41gB5DszHfOntixKLjMXZPuLRv+R25X+
+#IQMb1ZDtgSOC/pYDs0EjmezqnHpid3lRSEKb4AOvAuMwZH4aiH99zWsCuOIICxWK
+#shLfY+ukmdsYKr8gdFxY4MY1weTCW4NoGqp9MPZkmPkF8mRfxPmBplUZjmo6psmr
+#PEQDoZ0IOwbKctF6+vT/ZOB15oc5+MWlaYO+zwFABNx9nqurZG1WwQPTihZkCHL7
+#US9n37ccB/7TtZwGxPHr9xrkOW17fd9g3Do2H44UnXTYZIPLoiEUkZLCyOd4MgNG
+#zMaMQkea4CyQtMmhJClj+olFG1Ab426z8ylGpU/JWYn78Tc6qd16oXZdc3sTrXdu
+#Hbe1zfnj5+sRFivjaixbOT//yDjeGDC/mPVyJmkklGW5+hT8jV493JCVDsa6rUTv
+#+aesimWBVWkggYt3+r6l5UKpLp0PQm7xCXz63G/hVg7/C5yjinFhbOOWSK38MwNY
+#5xAlhraM88ZT4wE+EVXQEWXmNkmAVG3PcR9K15OkIdSDRC+P1m7M/U/h4CwO6+F0
+#RYuwNvLCg9jX1PfnxK/W36RvxUP7rkb/2+UpvCU8T24ceuIQdff5sXq+xq6jIT3B
+#mYzRx4PWLaiuyboxP+HkB7jzAmp7T66LHdNlA0mFvSX/hIj60sw2yjWpejFYgRcM
+#qUVUQQK6BIDPveTgF04upIGLmlkiJIJVkEcH9KPp+besibbPg0yU6qShOwVWfuBn
+#jBLTjxxdH6XuLtxq0dEe6qwlQibZ5oZ1RkYUjj8/St/TemEuE7hx3T7JBVGkyzsc
+#PmMgbWUS+/SQzTA2K2TnN/c5CzrBhvVJyEbZOFIlMKMqeHf85BtusFKsHjT6R+cL
+#rqR9TcrCA180u4pSzQx2j+4RQ2bJ3YvSiprgvDTNlYGB7divcGsVU9flfjYymuso
+#73CmG5MT5rApg0aPPZ1HKNixbiQK/UP1H+p+0bwBD5sPY87RxUD7uTw4qYle6VOn
+#JWf5WV5jgHfO7uGl502xHa7EDeTwK83+o2NwDSRaZYGNyG/0tNzgiJCrYJblqaTM
+#HnDPkvXbV75T+I4V2XEs2FfNWy1mZNZ/xe220srEnN+J4XOxCK+8KcfTr2ar9bep
+#h7PcH29fr5oIfmaUxr3NBvBDYdT1wSbCve8U0uFin8WVqIo59VbKWYXvhbot8GdZ
+#Tlk9uFC5M79V4PhS4VYiIlyH13dtjNW+Gc/sFLl6aRD6wXwQHPzqFO5v74nvYy1y
+#tvotQ/Pxn+vUhSA3zo+AjQEtR3svRWPG/pG4C+1i4M09ElKTKczwg8LOgAgr4YXQ
+#z23Z0IZVaROWYGytBSXXOEEaQKDaop60aRCMrDnEsyUxSjMa2dgSgOf89ZXE8DoC
+#2bvyx9jKaxnKQUjf7Q91BfypbFqcalZArJqfc1F9qhWBTz5YnzgYZuh5I//3uEAQ
+#KqN9QkWrdtKE2ZQ2OYqdJ/3oU9MJN0bIJDajrt7et+0BO0JHpZS0xYWupfr9dNUe
+#B2Xpu9Dj1yilSxXG+Y68yQQkxkHG5/WG0onzIFq3/BUDmttLPMB6R07rp01G25yB
+#9L1BQKG6z7hdTP1f6aalp7cCMDu3FM2WqeUZekD3s/2R1+xd8CJTzqN/HjYyVHqJ
+#XfYGteFw83YIik+bFq6b1qwDnl0+YqYIOb7ER6NPhSlUWUQluQC+ek+2FRagRIjl
+#Xy1/NRTkpJQA+FXIyOgrbO4TBVgu0aUW3Rpn3M+rOpiG3+jOBsYgMZHPS4I4i6LV
+#1EirSffVBOiV2yIr93cunHnBq6Fce+iKYvKCmuSNGeE+q85utzjWlHgSyA2iZZFj
+#7XMx7hQCuOK9X0RzaGyfumgHEm6D2rtX3iTcleT4sGgT6uc6e5p3+QT14vnKzYbv
+#evBDHuE6fLXSS0KwCBm9UZbx9WhJiuQg44+3jr/qUNqS1DMNXi4hgXR/eeBAyT9q
+#ToOW/bzvGz+W9C7KCcX9DLjJTaTZMEmMrNwt88AkncrWL45zeNdnj2yAzq4D6VJ+
+#NTSwWTD3z3pVBkUoQrTbitY0yX5Md0ePs2ejqJpAt6dRhs8FhWCF97HAs55YtXwU
+#SrJpU01QF59tdESGIPZ9wCm3Tj2NeZFHIDiWVUh5xKJ54Xa+aqtSXEXRDTLlhTPw
+#QAZF3+2yMTO+KmYHAjphTqxSs6o9b/ykZ00XSZ+mnTaYKjfQxRMz41tMNKsi6dKR
+#XgpES5rEMxjhRk1ks+o5VfvVYGy2mfGPPjupxjlsKTtiPbwoI4JYf7vuz9XMbaPG
+#FItVmrxwOt3Vyfj7yq3DCR5NoOJxuq43eS03Jl+Iefc4udm1MTCV0UlDOr84HwsD
+#ZMS/1D4eSRvzcaCPh9vlxgspUIe33Fs6OCDaOhK+kEA21eAfx4rLcy+ZYoGO8Uoy
+#4eEdmTAYYposL28BMpu5imUA+kdFAqoBARreNtkTmuijT1upHKWFIHRBZkqhUFtk
+#mvqeMU/NHqPMi/VmnFJhFeRRwl8/9EQZyS16lYZoecAJuiHNGAbw3IWVwuVAGTH0
+#aw3VW9P7noFqQPO6tKSGjc7n5zSLVmTioO31zZ1TkKjbl/eIyyRJJW9KkO+fRk3J
+#bymXwr5cuaBiLsIWByBYhUtJCPjuEOoKdDsjDZgCA6lRGtD808XtNV1o0j/6v1Fu
+#3UaMcfx1822ko48uOUm+s/LYd5zx9KAgEhOJK/xl8sIlhWee81MfeK9Bwu7iLieb
+#oLaR57f21wPbUsTVDP6oR4tk0G3RNvEngqOO5/kINx1UJK7SgEnUFtP13gbHkv/q
+#coJ25SKapYtvlbVHa7zEn9Rugq7IUMdvSRg95ntgH8XJh058IHsW0S5MPjk7Ic8a
+#M4PCsedgzdTGn9fpmbG8a6yeCz8XTy4VCt20WJNqHxH92NCH+Lmez3hXYKHC8vBB
+#cvfm5iQ0MSFSphLs5/A28OUFv1X3TjSLsxyUDOcGHycO/1u2i3F5egyzyi4FvitR
+#ZVW3zb/OOgG74m+6ySQPcc66y9RxFCq0RWcsymeDxHbudTzWCp6h4qnRcPxFWHtF
+#JZB/vul7kj8i56pP/KkC8PXGqnU3IPGeKjUIkWmb0i+rx5/jJhTYFkJoZTsy/g3V
+#ryGcHH2gdAf3RonQov1Ytq5SOO5qNwb633sjDUwSGvvydLKnUVBQZVCxypl8oATN
+#l1vnmp8NQ7byTLJzuE8fGZoMP3Gft1RwrpSe4xq2WluIInYMLi4YyJHm8+TUtW1H
+#LYPct7SkvxpB+nqjQQXQKkdElkFOtgUvTEpCzKGUVkLtihzWrSmh8yS9/91K6SkR
+#NZ4F/z5ByNWDPWgNNEZq2cBCGfxfoKWk9l/yTXzRxYSzSWHuENsiUNwRU86FZMWi
+#OQzDc1xKlBm4VYlZ+bEBevD840S8oc9uyV7rfoj6LYsy8udJPHe+Tl3iljIBiA+e
+#4SeR7qMIKhCWbcCp/IhDH0++994Ure6DmpEyQs7veTAQFq49t5e+d+yaC1OiABFp
+#D/m0FUw1zqr9L0EQjWuG18xAjeiab6zIo+nncSO9tcGG1tB4+7rxce63VuuwpTT3
+#P/bVYk8oOboXA5+/g3AYXEthUNFTOOalMQlH7qxxpN+AGnvcx2iFzs3hCP3Dv9pw
+#UiQxBuqAuKtuxIFw9Tf1faOpsWrfQsrxjOmRbZWUI9ngNmTxYc/LTuZBYpovn75x
+#fIi2hvDGaHh9IEbB/egRNwPp6YkejHEnqLHVpXBiT9umiWAkVXQ3wc0NdS5jIKh5
+#4R123ua2izYTOOgyzudMAMhQehwtgt2CdHI5zwi2CmVRrCMK3uGejCgII6kBxx1G
+#bf5EtUiSVWSzmvRmktyVdvIS1u1buDIY7dfAyI2WOFYOUxeyJSp6DU/o+WUrrQi6
+#vFQZmc5ilmGSyvQkrRsoL7Q+D+tBFI5vWFlYEKeDPeOcms9vFGHudit/b98UltXu
+#S0oA/4keUdL4Ba6yEEDXHK6BICh1DPW60om53WWN4obq4aJpeQCfTEvsadFqzKZn
+#jV/3nPMIFjfH0Z9C/fQs2a76WX8avKYRrHLu427/Fi8Xfe8LJPKkfX7H/wlR708n
+#sEoBJcMnnUSHWotS8BMkGRdwOz5uSRfw883nSkjenXcVeC0NxUaew0BM27fIBvGy
+#UXiE35IVCZYU0a4hmxHJ1hHKTOAg8GcKjcbASEBxq9nytQpMlzx27KW5NH9tN/XH
+#KOQ4NaQflJ27sU0tif9rbcr4Txugh2wRlO3EN4vAexG3mU4RihuNwnvgvXMs6dUK
+#yIUK2ru3Yvt14d2olBOcqBkD3lfTM9+uT+qtdZ3wzIQ4XNByYaf16tqBGANOSrRt
+#/mfBnX4pN7olkNUNxUMf9oySZFrnIifjUcuUzDh7rrglDjymQ+8dp8BdSKkvQ2DH
+#XSg2LO9BNEc5+11dfnMCFjjevXlgaZGQDzCotJA07bqTYS8PZvB+siwHDFfXs5gZ
+#mJ4LcadK5k/8t6VT04Js22wW+5mg4JbPTQs0Cn7ZIwtD9GxMirvHXQXfsoHa8f1N
+#wbP+cCkc/JpkE9LnjCs9+5HQ4EEv5oQ5R3eH/UhESm2YhGPmer+lsS42taP6yRaN
+#uIWexf4kHTNmzzUcF8Umgp8KvNFXIH0fA1mfKSv15H7MCd79VO1jmlCMhKEqZqME
+#ExYRd+cO7bKcEKwmBmkTDTSjrFTg96VgghQTZTRucCBHK/nm72lO9OvxRDIfQduP
+#O2DparYKogCICeaJXxDHndUir4veh7EhLCfymOnv/67om/fn0PCQI/pZizvNsLAu
+#Ij/ZWCM/YLHQRTgsByJoyP8IAEY1Tl9YCMo5j0dGE9KIBxVPNG8D66dSt0T44z6l
+#UnAUhtZnZD8sMDOP0X0JXktkCjxwkDzJ1OydtteTG/YZPJtbJf6Xg4bTTRpmwr8J
+#E+AeQdjEdRZpG1uojr7c5Ygo78LyBPwq7uRmcHU4M2GCaEfWJcSFOpLtAikjNUen
+#diBoedAJjy5u5JeKau12eV3+v8ejgZwEyDJ6tvZN3qLP8UdopQa2oiH21NgbeXWz
+#unmDys8mz8fLYAAh4oj1ysu0beuqlbANuybP/zG5tzUPOxx5Rq5WyBRaCR+G5hED
+#4/fmQyb4iRH4+9Rl4ixtpNW0pbaOIEGVmF5XMre8Eq8Pyymdd5tshkpemiJDOQbJ
+#VY6jG1YtVTdbJJIA/s1GsbFXGe22OCrlR6IWslR5/CV5Fnu7ykIBVbt+y4N8FsD+
+#FpJ102HtRGi/XLgYeDTM+YEqUGHztnvMSlVCVE+Bm9SfcFL1l+w/uuQZTcdea8U5
+#PZeakDOS83OAhtPuPoCwtxCqqjFGtQlCEgcfulFkP5JhruBdWV33XQVIocse+cd0
+#Ak7BOQBNVzurTCeKJmuE7Qf5kOvTlLmW09LaOw4cs6+3DGUoSokda8HN69L5KeFS
+#+xh7rcWBfu2sGX7tv8mzY3haILmjoXScjpVxBntVnSnPld/SuIZFrrfcsamwwN4g
+#2gZgxH2cWKCFCwwse7zvK4/DheS37NwZYTTlEzUhNVSiSeU+V6CX/bW6Iq9OwpOW
+#X+YnTPdgTwZfUniPGdVm6mgPqnPPqLQrsfiH3s2ZRjxdq9u3Cqg/U6QsymPW7zCy
+#SULYRF0uImy1BRpcaK9+EN8PK9ZKwS9vh/iveszKcxbrJkTFYU7kcb8k6kKAeHXy
+#ltKkV7+0TipCE6qGfiZ79Yrq2jJMNU1G/D58csQBhKIyeRouJ86/2gP+pFRZ67Uf
+#nVZYRAMXMu3goSpB9SQaAlgqFpK09ZFJfkGM0zwkhXu6EKJ/c7fJTAuh7c+mzibg
+#HuJtX5M6c0EH1c2Ft4GmBuq5YJcyfZVmTQBD1Mc4MDvccqig8hZ/Hl6NUpY3VoF0
+#ta7/5ok5T+uoDiAId20MuHD/y7HJQWXlq0ODbjlnEQQhYivp6BKdIBX1uoQIXy0J
+#ODnio8QQtFkbXh9fyo2O/HB0bqpMoY7hgW72XihhVUEXI0RxetDR0g8jW2CIni82
+#iZb2Kjh/2eBQrcASLGuhr7bF2g8YP3fC6iZOZ22do7AAAAAAAAAAAAAAAAAAAAAA
+#AAAAAAAAAAAAAAAIDhMYGyMpMA==
 #-----END ML-DSA-87 SIGNATURE-----
 #-----BEGIN SIGNATURE-----
-#MGUCMBQjOyCbqe4yAvvqHOh/blkS/wATQSikghi0luKph+6eaRn50Kn4YDV46prp
-#gUu5+wIxAKhxKa4akUPhXaR+neSzE05oh5Ajtzdpa11c8qNvXA92UOtCY6b1fPUg
-#A7OwIbQUwA==
+#MGUCMQDvQCbfBNnS4wLVAtj2Teuwu5K2BWTxuAQBMpoNV0tmeUKM6mNSUKX2HiWD
+#qNrStd4CMEnvhsBtpev0OgkBhNNoz06SZx1dAhLxgbIKnl5BAsVRiasI8uM1e9NE
+#tK2gQ6JbJA==
 #-----END SIGNATURE-----
