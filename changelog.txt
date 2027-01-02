@@ -1,4 +1,4 @@
-v1.4.6    - (TBA)
+v1.4.7    - (TBA)
           - MINOR: For your added security, TAILMON is now being cryptographically signed and
             authenticated using an ECDSA-384 and ML-DSA-87 key. Top banner on the main UI should show
             an "[ok]" next to the version number, and more signature information will be present on
@@ -28,7 +28,15 @@ v1.4.6    - (TBA)
           - PATCH: Fixed the -bw switch, which had no effect. TAILMON now displays in monochrome as
             intended.
           - PATCH: Fixed log trimming entries being labeled VPNMON-R3 instead of TAILMON.
-          - PATCH: Added the "tailscale status --verbose" switch as recommended by @visortgw
+          - PATCH: Added the "tailscale status --verbose" switch on Tailscale versions that support it,
+            as recommended by @visortgw
+          - PATCH: Typing "tailmon" now opens TAILMON in its SCREEN session, or starts one if it isn't
+            running yet. Log out and back in once after updating for this to take effect.
+          - PATCH: After an update from the update menu, TAILMON now restarts on the main screen instead
+            of in the configuration menu.
+          - PATCH: Fixed the SCREEN session re-opening once after leaving it with CTRL-A + D.
+          - PATCH: If Tailscale or the SCREEN utility is missing, typing "tailmon" now takes you to the
+            option to install it.
           - PATCH: Various bug fixes and enhancements.
 
 v1.4.2    - (September 16, 2026)
