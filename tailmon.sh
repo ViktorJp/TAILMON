@@ -69,6 +69,7 @@ selfsigstate=""                                                    # This copy's
 selfsighash=""                                                     # The copy of the script that selfsigstate is about
 selfsigrestart=0                                                   # An altered script was replaced, so restart into the verified copy
 inmonitor=0                                                        # The monitoring loop is running
+logtrimtime=0                                                      # When the monitoring loop last trimmed the log
 statusflag=""                                                      # --verbose, when this Tailscale version has it for its status
 statusflagver=""                                                   # The Tailscale version that statusflag is about
 progresspromptactive=0                                             # Tracks the monitoring prompt line
@@ -895,7 +896,7 @@ initialsetup()
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear} Before starting, please familiarize yourself with how Tailscale works. Please use${CClear}"
     echo -e "${InvGreen} ${CClear} @ColinTaylor's Wiki available here:${CClear}"
-    echo -e "${InvGreen} ${CClear} https://github.com/RMerl/asuswrt-merlin.ng/wiki/Installing-Tailscale-through-Entware${CClear}"
+    echo -e "${InvGreen} ${CClear} https://github.com/Asuswrt-Merlin/asuswrt-merlin.ng/wiki/Installing-Tailscale-through-Entware${CClear}"
     echo -e "${InvGreen} ${CClear}"
     echo -e "${InvGreen} ${CClear} It is also advised to have an account set and ready to go on https://tailscale.com${CClear}"
     echo -e "${InvGreen} ${CClear}"
@@ -3407,7 +3408,7 @@ fi
         {
         printf "<b>Date/Time:</b> $(date +'%b %d %Y %X')\n"
         printf "\n"
-        printf "<b>FAILURE: TAILMON</b> has detected that the Tailscale service was dead and not connected. TAILMON.\n"
+        printf "<b>FAILURE: TAILMON</b> has detected that the Tailscale service was dead and not connected. TAILMON\n"
         printf "has reset the service, and reestablished a connection to your Tailnet. Please investigate if this\n"
         printf "behavior continues to persist.\n"
         printf "\n"
@@ -3418,7 +3419,7 @@ fi
         {
         printf "<b>Date/Time:</b> $(date +'%b %d %Y %X')\n"
         printf "\n"
-        printf "<b>WARNING: TAILMON</b> has detected that the router may have rebooted or was restarted. TAILMON.\n"
+        printf "<b>WARNING: TAILMON</b> has detected that the router may have rebooted or was restarted. TAILMON\n"
         printf "has reset the service, and reestablished a connection to your Tailnet. Please investigate if this\n"
         printf "behavior continues to persist.\n"
         printf "\n"
@@ -3993,9 +3994,9 @@ vconfig()
           echo -e "${InvGreen} ${CClear}"
           echo -e "${InvGreen} ${CClear} Please indicate if you want TAILMON to check the status of the Tailscale Service${CClear}"
           echo -e "${InvGreen} ${CClear} and restart it if necessary? While Tailscale overall is fairly stable, there are${CClear}"
-          echo -e "${InvGreen} ${CClear} instances where the service with terminate."
+          echo -e "${InvGreen} ${CClear} instances where the service will terminate."
           echo -e "${InvGreen} ${CClear}"
-          echo -e "${InvGreen} ${CClear} (Default = Yes)${CClear}"
+          echo -e "${InvGreen} ${CClear} (Default = No)${CClear}"
           echo -e "${InvGreen} ${CClear}${CDkGray}---------------------------------------------------------------------------------------${CClear}"
           echo ""
           echo -e "${CClear}Current: ${CGreen}$keepalivedisp${CClear}"
@@ -4548,16 +4549,30 @@ vlogs()
 
 trimlogs()
 {
-  if [ "$logsize" -gt 0 ]
+  if [ "$logsize" -gt 0 ] && [ -f "$logfile" ]
   then
       currlogsize="$(wc -l "$logfile" | awk '{ print $1 }')" # Determine the number of rows in the log
 
       if [ "$currlogsize" -gt "$logsize" ] # If it's bigger than the max allowed, tail/trim it!
       then
-          tail -"$logsize" "$logfile" > "${logfile}.tmp"
-          mv "${logfile}.tmp" "$logfile"
-          echo "$(date +'%b %d %Y %X') $(_GetLAN_HostName_) TAILMON[$$] - INFO: Trimmed the log file down to $logsize lines" >> "$logfile"
+          if tail -n "$logsize" "$logfile" > "${logfile}.tmp"; then
+            mv "${logfile}.tmp" "$logfile"
+          else
+            rm -f "${logfile}.tmp" # No room for the copy, so the log stays as it is
+          fi
       fi
+  fi
+}
+
+# -------------------------------------------------------------------------------------------------------------------------
+# checklogtrim trims the log at the first check of the monitoring loop, and every 6 hours after that
+
+checklogtrim()
+{
+  nowepoch="$(date +%s)"
+  if [ "$logtrimtime" -gt "$nowepoch" ] || [ $((nowepoch - logtrimtime)) -ge 21600 ]; then
+    trimlogs
+    logtrimtime="$nowepoch"
   fi
 }
 
@@ -4899,6 +4914,7 @@ while true; do
     spinner 30
   done
 
+  checklogtrim
   selfsigcheck
   if [ "$selfsigrestart" -eq 1 ]; then
     sleep 2
@@ -5159,108 +5175,108 @@ exit 0
 
 #} #2>&1 | tee $LOG | logger -t $(basename $0)[$$]  # uncomment/comment to enable/disable debug mode
 #Signature: sigmon/1 project=TAILMON file=tailmon.sh version=1.4.7 sig=ecdsa-p384-sha384 key=sha256:373d67903a61dcaf45cac1bd1af69561a24f1497a744e8cc36b732b124cf995a pq=ML-DSA-87 pqkey=sha256:18a1b9ba7caff5565121beb48df032863c94acce406b3eb79374b04b8ade50de
-#Signed: 2027-01-02 01:32:22 UTC (v1.4.7)
+#Signed: 2027-01-02 04:26:16 UTC (v1.4.7)
 #-----BEGIN ML-DSA-87 SIGNATURE-----
-#m3fNiK+uLdprX5lNx7Mqx4xfPRbPqd2/mziyxWvZRpJgY1KEM7DNeFm472ykRLKc
-#wE5o8mHGCvBQb4DLCaywmr2CjVxMGAQ5AS8GQgAH/BEHm06tNBe2h6i4XcLtzFIg
-#hC7KZAWuddYmm1V3C+cLpeCIM6fpJPPI669eN9PIkYmee9xTwo4gfNLExflnI+fY
-#fDDnILwpzx56fIruIZmriA2e+wL++4rcEkXvdPvRBloAfj7UxHpO4EQYYPWKRiVN
-#Cdi0q7ireNj0OHLGc1uEumxX/9oqtQJUHrt5NCGjp90TahoC9dn5juWa+gPoRNMg
-#VtDxzfkgLY5IPuo6WhdsyVhEiftVLjpXaxCg/WjuKv6d7vXPqa6p1m9yewxrKc9f
-#GxKhgpKpOlbon1xEpLRJ+jAWii9DMbDNscMjnx7XnOupZSXx9tJQwhyQAdzD+mQR
-#mnkyKDnz1tanr3zzmjF0+hXYDGqVfjV8JYqcptWrUWWRxtRwtqJz4D6l4X7ieNjI
-#5nkHM9Kyc8mBb7RL2M0ouaJRzgEo4XYxx4sLZfme3YxQ7/qOvhWMeIsOt+kebVNl
-#ziPLHRTDDex2E6fq8qi4du5xh2nlVqDqP33HPN0mu2xwxS5HDWRAiKQOIJlYDpSF
-#9HAJWmTGxQ1xZIGy3QEz8IRUcCRuELTSf5NRCtUXveoaibuUVS8lBKSBnAIbdfPW
-#NY012noZUHaW7iUDbQEeCNbLozB7LLtANczQlaPZKklfqEXzH38sJi+/ez4kNnN6
-#hT5LPW7uSZebOpQsofy9zAMLwW/MW5UT8wFKblnTlJBhnMmC1J9muB+AKdLDDWZ1
-#EjmERkMK7mqdNTkHJSPmne4RYxtClAFf+OboQSPXhLbB4VQn+1OeKm3LclgAD/HK
-#XDrF7oI6kmsl5OXgjibTxQd335QGg/v/KmqPRfoM+Yn3QDEkHPdN8tr4GErhaE7Q
-#Ms7+hneQnejoP18yYAo79qLHgX+s0kA11b16pD+ZEd8MJQeu2z7h/cjD2Jk/VDxe
-#5y14VGGHG7lZHdkcD1TxAaDcCSOPDkrDPlc1fez2I4mbms8vM4rFg+/6m0ivQhai
-#+sE0bpeqz1o4ZEaHKWgGhDbeEr8vdE6Z9FhQ9CmE9wCMSefcsKUWXtKpIwMEtPg9
-#M2kjLozqlGbPdBUNTU/57bifWN9i0vMju1gqibHQHLb21GKXEEkBCvxhAz66xpyg
-#0DfIpXrzhh9E4nJN6eUt5sLfTCiv/65vVSlY+GjTQ8xvzQ3ILNNneJoo6w8lSsqS
-#pWCD4VjO3qaBDhAg/zuo3hYv056yXLr7/WDpQUx8wDp/gH0BfmWVc3S7wCX+ywtr
-#tQipciqwtAW+4W4FrnFzyfes+pUw0qPrN6JjxUqFTkvPOgJ3QE3mpt4XoyNq7qjY
-#SZmJYlv7M+nPkaf9dwJUTJmRvMVq+avuszJ2TqqK43noaKlRhYckevAr/+RXuEup
-#q3RFpZKrlfYV+meOD2K5aw/ox2PcHY+ndx2FkxKPXl4tF3rmWK62ePjJ7EbGuoRm
-#GvhLHgx2rzHRMwpMsAB+1TWetJHvTTVLmyOwwqn3224/sK2Y8RB5/mesg0Ihot16
-#XSFyP5surP8n9UbDze5vnHDMpLXLZIFj3YO5Nk3YjtRQxzZOLFD8myOqG9sFh0Lo
-#oBFD6tUGjGZ5uy6AwtWiIzziYGepKxhnpscDnGvgrkbBAG6n8p4C518rfEWw/83Q
-#WzQ96x4KfSpxTd6uKzKz0ZceNt2F61P9CS07+Fx5uFyFrQM0Xu5V5sUaWwOArHmg
-#uIswHNU5yUzBGidug2WEO2IStSf10ZQJlvuvGsYVFvu4PdSZqVxDrr1PHAhYKSnV
-#4tQyOh4tzTAACotrUkG6/FB1/POYSOmxiUy4teYZDkKwLmxnvveZu83OpJvqmtP1
-#RXtdu0irPS75WZmWN6rU/7gk8SMZnC8LiLzJUnHXHJhaSt63T/kjDtqDNKDTko0j
-#NjNTDCuXLA+g6ZOO4v3EFU8PGj/D4EeSG2FSjT2ZcFdaQvOgDzwFuMAsdb0QZgK1
-#kQh1zOMML9caTh4EZABIY1hAvKBAEKxA7ELsN4kF5I5tbBBE+Zqb/HS8O0PM3PxR
-#tsJleCKNvHli+d+JYJxhOcD2P1VNz/VllvvyqboM2m0iztdmSpLH3PywKdu9ua1K
-#bCiMGBgj5EwY0BJ3XCN3/Dl4WnIs5aWjixfsuwQzPzCCE0HYlOHrKEGfc6nUaKPf
-#PpzBM7wdUOCSQ22kzywZZKMjNp0B9wBNjWRDoOn45J+xZbV02quCvZ/IqXGAfYPg
-#P2Vbq+8ofMPm7yOPiF7VUOzJxkqbUg4EAP+5IyNQCic3K3j+V+vJSmCQMla51r5L
-#tfnocQNzgqJG9L2dGq72HGN1VYjkKgE6IuZR7YpifuyO7wiUuyvvyh2POtkXxF0T
-#gRAGgdkkqAkZrzDt8pECudiJzwZMKnRle+pwcgbgu0n4EQBLO6NKl5g9wpUjLynp
-#UIYF/DIpIm+gNVj911eAUOC37M1phLDX+TUeZn8UrXLY7kg/nhtf9ejYq85GeO96
-#RbDqWERToaky2UZPrYfYc/qnmCxQMmffdrVucAZxwtNRvJlbll2I6muIojJo2zZY
-#XISOmdYYch8ihee6v84S3vhmk3jWUnXfnKj4ZRixr3xi1lK93qgGiiRxgQ5GbZn3
-#fvAHLxMRpej0bZ4P6IDXVxlGYxYaYbsfRV5TGuVvF3BUf5n8iIpX2H90MzHWEE6q
-#sQulUNFwhGvtMTHOSxFjgNFGpSjtewkc2SlkIxDKKhl8CCJBfJeT1hpc49DlHwgl
-#zrWTIhLHBGPaK4/yCuwmOoh0eaeIHGjZXPOQSGPMnxh5bMNCjYGcQ5Q2FaCw03Vd
-#BWAtRiyxd2JhUwwCW33ABg7TB9ChtKFd2N+TRHk6HmFXuHrA9yNzZD20l8vWfGsG
-#cw9NBSib09DR9day1gRVW9fqdnx3hyfXouDM1itC/14PK6N4hnjn4wu0quG8YRE7
-#ToOm0YKeSi2fosgJeDMhgVI/2WJZwDJg7jM2lpS5yhM6EZLSc8d+YrwXaUmxq1+c
-#CLfUyo8J/Crq5SJnoHLQrZetYqqXtbV5ANU1+8cjUcixlcSdwVqoxVY6g5XM5wMw
-#syCs4dbfG1/6lKIJjTu8+xDcowRh0g8SxZFqwrZkoZlPrMgaQyPvGATBDgdKTv9/
-#1YZR/avuqd0kl/vYHWrKmAMQ9hrHSnJIF5BnM7cd0QE7pwfsfODGuc1Chdcomj40
-#AUawxOnFy0gMJ5i+zGDJMWBU34mUPWbIIdFUdMXl1f+uGDZneBd6wvQOeWdazjJP
-#zNWrieRMFmB0wS2wnZOSSyeuw8Mq1j4FLv0oQWvJ34Uew96Bqv8vCB1kWp5B9S17
-#r71afifubYhsZWySt3uD01gugg2eHX7GlG8GYuKD6FWEQFIeoF8bOb0VFU1J9jJs
-#8KNTUMwNNr+NyQVVa4XfFQQsNOHC2pOTSuCIpkR7/EiVi0WVDQTNB/JkgWrgG3oe
-#yNsCOHYbMqEZKjQJGevHUpn6b09dBspywSyNzg9Sx5iSxVPkRwRoSaa2npGRNgaR
-#qPJ1Jh80/fsRtC0PbDFnC/yLgBB+bRskjLlkDhxtQShX0AC5QBZI3MmYx56SMAhX
-#lVCDhIaREfRazRVgF8orVYBm4yMgdtqMXi9St9s98r9lnuTiY6Afx1hl+7OfVOcQ
-#STeIPl5qhXABUrE7+6JaqzivSE1fIw+g4/rL11kp7LbWglHkms+Zuyhi0sqK+7tx
-#hLctsIR8YVMkLJyy27qwlJLGQ0ZtCO6xC7jUMwD+3SMfhEbzXoJ+bEbS4gyC8k8W
-#qS8sWIPEf4eMgY9N7hdHGE4EEOXb2a36APZP58JVZ8yxMya5aTbTNm6BrBzw/Vrz
-#9SWPp41VrwqmZjrFW1ZTj8/a9wPAw8rBmPGenpgZZV/RK41kakWAFefDe6Sf8YaA
-#2Jx3L4VM6EXEu6T64HgKJs4Tw9A7wbKQHBrQURaxIL0lxvdMeZ1N5fEyRh2/2oaB
-#xggAFBcg9MkG6lcqjXCRRCT00NB4rnJUo5dzaNhZtRDsf+xR0jBfgW2SQcAMWlHy
-#N3XYG5xOAFGCMYFapO4SnfsVgwpntxKz2A+mFdg/Bj/na1/EqAE4PKzYqj8HEW4R
-#tlbMpIBauauMKv1vPYTTJwh1n22IYQ9OfTNdLwrw4BK/by4KQD4lxAmbaG8iDmhA
-#tJuo+8ekLPTprhOwNE1ChUhATlWA2zeJJl1cGW580Cle8OlTBVgrLaOD/IG/EfOQ
-#1jMIc6X4/eG0Nixj++4HeMx8XGXChwT2wotwLC94hWDn+Dc9lrMI4ngiuBxyqk7o
-#5T6m3EqmkABMmIlS6Do7e7DRjkHMfV81l1/6n0f3Wjw/c6f4/q6JVt+q+UP4mhE6
-#NS5mZwA0ym8IBCFlcI9Eh0SlPX0tfz0SnAEH86/SGMIzcgj7CeW++lZ3erQNlANo
-#XZyHniO7Z8qm5yfvMh3TICw8v+bRx1avnaCud1piKh6NSM3Rh39QKcr7KgAJK1w1
-#D20oW4o4n3AgBYS00MQJbi1Yf9j+hsIXXoA/oBvaPACLBLq+XgF+HhSRJQPOqU8z
-#ykDwEiKi7ZsS/sKyg9AN2xarwX+Qz+oNRehMu7MH9n9GU3C1qCSmc1JJHMoBCvnF
-#NEfw4SFd0wohZLMmJ+RYpN/sB76hVRoxoNIQbXEIliyFkyMC/qOlowecrYd9FUzA
-#Cr9UmJjvxH4TFXZE+PfnIV6c7tYdor/tfiiTj8ncl8LmIR5+/liv4oo4RClijgPC
-#qZs3CdJOVZ2KTAgdHIj3/UyILWK9xu3C3mdprnRDFYc/D95hmaZXWips/Y+dqbqn
-#Se4eRRwZd9raDKeRdFiYXOu5Gqtg7Id8CJKVClXt/130MH15AG1l00F7Uy8BLdAL
-#3E1Fqm+uaTUMy8q8q2YnezAPF+mVlEePa+sz6aysLmmChG2Cm50AeEXcl2CS4Xfm
-#x6cHGwjGxJPCiYlkmZbBA7Omc7X9Ng7GlfVjrdGvpspySvlu7ptkvXqTwhuUwRcr
-#BrtzkF7XmzpWGujVYgRku9W8eEr2xCVN+L4w5z+n+fQkrHRMLPA8Pr9G9rGxjK8L
-#jJI7IkR9mZVNetVKkOBn0z0Rgzkwe/bBJ4sArIV+L+zrhj4HGZaMLnJ4cclI+g/Z
-#siqauChvlb9bBoUcBEkkLIlxplnZQvKViw53uwdSD5/XBE7pp9JFu/w8dA5qUX3B
-#mRWq7bkRTBgWOLyqc3anDAAv21LRh6qdWdH647zN3lriNHNnaBxloXX35Nu2GNGo
-#WaLX+gUqtQ9sc1GRBji7IgkcnkW8fQT/yM9xZNzkGxLrjBmb7XzPxZxCrv8Rdy1x
-#mTN6nENdxR2gKy8RET9wSlahuU4mgeZTx+75VK8gAprpBAjme28sOz3HSP5+CCHD
-#Fzn+zUwxNu00e/MneF/g3LNhd6zHegJlxXfJLTQwic1f6wcxRtr5u6lTlCqaZ+6j
-#QmtL9rOoSm+qGgoWOODUdW2IfbH+Jn23z38v87jb0kMHU++TGcpAktYzVGTHVkah
-#3HZEHLUsbiliopzmoy9Jk/t/5I56dfDZmFBc58F3MexiFuxR/2yb7wZXT+4DRBES
-#nnwMKU52Pl2NU/KHr1VUGphH04OW0smawsQdXmE2F6HeqS3Ksr7KwdgUSa2nommQ
-#ZJMOlbNWTWECgCoVF1FrAonIW/GDD6z1e97l3mJ6WIA3JHz3OLwwp9NZfo6fiRQL
-#5OanWPRamlnwFChuewSheZue6fZzTSdwMgb7KK6h/rhxD21+P1ul3AVj8/NvU+7p
-#jx9yJAQP9/dvhnmGv4wl/ZwPrUF9baBkqp2BW+6L2gSbsxXAWlxKic5JJb8eRcxM
-#uuzT9L4QEHpEaakq49Lai183YYS2KYppaSej5jRJPpqctsCzITMOYoVc2kW09vZM
-#UPAXBvmol5D5SlGhvDk00CXFcmYSRXJuo6Lp/b8z2dY/eyGsK8zWusGp+SQ5WTa2
-#M1Rp5eR9EcsHYyb8xbUpLLOn4QnzKOg1zw6tVfmur+MAJURtl7ckMFJjq9zk7u8B
-#BQoeLHWP9QAFC8PjLT6RnKLY9AsgdoymrS9Xd36Kk6SuvfL0b8gAAAAAAAAAAAAA
-#AAAAAAAAAAAAAAAGDxccIyk0Ng==
+#vWF+IKnDHnulvm73KF8VkyfVXSWVdBSa7qzyEw3hvaE/KRKuiYwc/golOmMHW8DG
+#Jd6v5vdsw9Db6aP4j7eLzM4Qe9ZXO654hPQenDbM+PSvXSgXxIiYiNJZN7DG4A6J
+#P8GQxWJZS3S13yXhoy6IcF7CLIGdzPIAWAT8GAnTtCc65j1F7LfbMDPtXZYtpNKk
+#zUqT5O9Tq4HVv0nXi7By65zgobTSD7utUH44wbECuihf0DPdp7RYnUBfPUcwCV74
+#YeJ776XsisNetjYcYiwhlyF72O9aqHKsbeO2NcvF2MRM7C2mxm5g7f0p9J53w3rz
+#NVSSEz3di33Y9sWNwnjQ1toOkgvWLRA31tpvj05JxXLVoxhu6VEaoLfffbjJ5+u9
+#HaMediepaTv/wKvvbBmynIf+JJk4ZTDkB5F2EgORq5wms83XrOTmDWpKsUk6XsdY
+#YcnxKx9L4uIrV17h1WOracp1paDmTs5PYIh9AhdtpWd71gXWEEC3z55mxMNsgM4K
+#GgDU7KRpdXBBBXMZUeCZ9uZIhivR18izlhen7j63Q5gbCfUZZKUR7EkJmKnlyjQC
+#J4iNMD1y05vctleJoMIFipeGun0cElXpYoTFGrKfA5d52laSbxL2dLI4EQwMq/iC
+#pQ8YwFfvrPnsG2t0/4tj9VNmoVOe5ZJDdMTUGz261uouSS+8oo2lebPqMIRZYys/
+#lAbA1vqlnz7M2r1+xV8QMjVe0S9BCcrDL+OvKo/MyKI6SiHlNXCpFoS+mZjJPmux
+#MWgVeieQKXL44CTbOaLLKKxSmUmx7cHc3FcldvsHTfKux3t3yXb9SzqGHXh/NGou
+#CzBXqN4UdbjGlj4NrSzZFR2S8RE8BXoRmB0orTIbbapkGV+jolIvC8PLGA4m3kCT
+#fBqw/911q9LsL7hWkKIOZGCcNUGWbGou3rEBqdKh/OZuHy8iXeGHOzN18ZQ9KxMW
+#841RasaOqOt2NZYVJvQIotXzdIUrq0XBpYlEYFXCQo4IK9o0b35+oMjfTCKhRccA
+#KcZB1UIO7/Uk3Q38oKhXar3WpYdqU2WCuyIXoM9XXnS/M9siSJwnsdwWxETmXMBy
+#RMPHPeg/TZMEkmkEJeb+m3vdxpWrdgiNFLVYhaZpw1NifZ6GYLTgn24FI7gwXlNO
+#tkRloqsragnEUby573whHj5N68m3pI2BAMYRIYT7f3KGGultaLJ2uP3lqM35yvYO
+#t1XVGSmKb8VRQ0wdLGiHsGjDJWgJ1N5SmqizASNwUrH7Pbgd8qoiYUF8B220vAXH
+#CIoLWRlNi+nzPq9s0uhHtHQJGJC52+gGCnNz2vv0rkvdwOBqXHxZgsfPw67x3Xbd
+#kPaQRBe/ira4elTFCCkQj5aAZPlII5/10YiABOrD7Ucsp/MrXkFoKOTwWB90NvqI
+#x1y9JUgkn8F4j1jYYnUxubUA2NUZ/i6Bc9vLCF1N7CVwJfD2iYK8p2WaZrA/bpvb
+#tuQEsKoSYaj+Eqetw+1TT+W3cwlXw23i3gDfL3kAg0iUmdN4oJW92ldBvxiig6Q4
+#WmQGrVKCCEWcMWJgpTee8gDmTCdd9Z2fk2OWFzzTzsWSnBVOBcpReMrjI0i2oKvS
+#UQeMeVIE1dB2uooNYXHQCbXHHXigx2IEZ54deAjhGl1WM9D5f0k/FH3eO4U58eDd
+#UJ+X5mwgtXt7hbmqhVHgECWNIHGTe5yOuzajpNdd0hIjySysD8hl4fE5VThMgdel
+#slbEXSIhwQDOSYdaYdAsqmRSg5NcwkBjvA3TEJLTFBf1snQER24ovG8oqZU109Uk
+#+IELb5U3zf+sj4NDjgyDTOWMEVBHh1Gf/Mze72ZJhGsu1uPVD3tTw+J1y/HXQd//
+#aSWl7yqux0abue3Ugu68KrS1wnmSv0Lv9r1m3zNQ8PmhiF1KhKXRom6ZAguKMwhg
+#AiIXLNYPS28dvZhdHEdRjNchenBXQABRTQg0Ro9l0w6x3SjfJcMz+mjI5238fKyI
+#A5sFXfwi8cKfHyzKz0aprMBuTZebiXklKNnO8JM5XiSCpFTh255yAFxPecLxB8gV
+#qArTeRpe67Qnbq86CmJOsSsysMRTSyzKftS96t8bTso/DeFG7AuZ48uJs2poiBRK
+#prpR5gnYxh84jzq5Dhzhf9s57ftCkPHpHp1biEo9/9sRV0to/slhcB+UAFU4sDSo
+#WiE7vc7PTh+9DZnEIVTRX/sA3YYfHJR98p7rs2cxP8T7fW60Uo6JQODRTBPcxr9+
+#SpjMYUMmChVJdqWJ/qZgLCmp8xmOI1c2gJrteF7+NugbJSX+ScgCrxY1RmHjlfM7
+#mz5e6bY8vF2uWvOylH+oYxijpOtvUsuE4xNvBH/a2+q9yG+IvzdLttEAj70YUJjR
+#o57KWlWy1DLPsen9bzbNpnSw9VkZGAJd7FmDcl7VzzSUkTArpxyA3QT1KWFpqqKU
+#r+sL/1eqx3YulZ/SHaKvljZIpB1y8f06yPjhjmX1jhZcdAPMyw++SB9VmT4ZlMGB
+#fb9fF558HMhSGYisj+q4QU+ENdf/ztIQtH35z0OsRDnC+7rL8EG1pg3BUV4mJ9Ur
+#lFVcpkvDarM4Lnw8ss1WwM3Qo+u3nNwtbLkfsJOxDre8OhbnF75dpOdWpu8wkf44
+#W5h8p4cxcbLBQbi0zXgxlo2RXnqlPyJGHcSa/lhVrlfqKOl1hWWir0/hlghezK7T
+#trpgzX55Lyy4IYWBJHK537jJZQEwBuQU56ruqRzBJWEkgESQyhJLWdd0W4w+mFda
+#SyHKw+rglwYu/smLcTUcLaaE3q1fvltKGmEnM9lHGgDBkqqGi7ZisajRv/FMjhSV
+#OcbbHNAdOe3W4R3zLN0S0Tv1fc12ZXO9T91S5WAlUC6pkOy7znyx+ALW2rMB5s8n
+#UdaTaDGvoEyYX2vj/iXBsZVRbgao+risAzJdmKpVAmmoiOWxm6aZjgp1b+PpOTcR
+#j2vJpfGAd77gNUwaXQU8pEmaOe4mBCfJe68c7Lj3N85x+INlUOQi6AangrYBE+cj
+#Z6Gej4hwdhHmRFQwCpKuL8eWVuwPtj4cIxbp56QNqmrOIUoJz1V9/1lm+SveJR0J
+#C9XEO2r49ib1aTAgUEiPFiRxemTVPHb/Zh3apEsS2ccYIgysKBWeRzUOChZW4UIB
+#IA9z/arsLQ/+fXSMGqnQP6NTy/8HDIw1iU247OUYfDpFL6YtBVQgg/Wgeelt8qMD
+#EazkCWs0P87Y8Vkk8qerSLDPBIxoKUiY0ycvAxiRpBtVL9i44vxAnqVpbLxrn1+K
+#ZD+VIg+aWFiN6ANwQqKq14dcrTXo0WXL6wAdnzIwNhicHOJKEu4fM0WttfmCfspI
+#ZbF4WSg8G88bv3GEbOknd0SOQa4TPdshkPdxM2gfLwZo7HKQrdvBSLOETYd1/RuO
+#yKUzgfhkJPKkCxLuHc7gSzzqFiiqMX9t4UwiXB1wrIwOAF0l5fnGVPeBIAwB7YLG
+#8qcJyQR1ZLS4KKk3/Q6CwcDwwu7oLzfUx/NFOSGlhdNeX9a+HQMGl9HrONUI3PiB
+#gnuSdofp5zvkFC5aPl8LkB7qmBBR295ZHRD+RX8l1UTO5JrTTRD+NEeUZ9tESXV9
+#UElYAMNrjPXIb73WaCC+NQjT5sfstm+H4EZAq9vJFtz8kqWKjEj39souVlWs4BWc
+#ZONCdpzTItiJnWfNSZaqXHBUpFgW2xfMMzrlSRz2QAeAwg5vKpO5z6INYnUshis/
+#860nXjA0d74WqP8Twx8NvO0d5a8TIeYgsT34+f0FTffpyWwDv4aN0TBkx+03NwCn
+#4UWOVINKCOs65i325F8c9N1QifgwgmeSs7iGdWuCD+Nx1Lvqn1aa33tBbOHfuTU2
+#YRU/UKmpjOTWFi4k11bagvQuXrUSpLL8NjlkPxbQzQZyQ3kMT0Gg4OkAkkgLlW59
+#u4GNG1uO486ATD9uAcXZBfNyToEic+ptf1xd7R3zdULjyxXdfdHgGnG3OHMHnUnc
+#1R/wblNYYVvvig7y4IBhi8YK9m7juI3FrOYvqyZV0tHV0DPV3wjlG1sKfXM42UpV
+#GkbNOhx8Hv86niZs906Fi9IiW91kkN4DG75NNewrtzG+C/YJG4ty18pGpg1W27yj
+#R8Lwfe1LZD/tgFTtqAZRoq+PI02vKahS/YS1+2Sc0YAhj3eh69HNbFJ+MPViWGdN
+#gI1zra5+FLKi9XyCaBfxXXLepxFg+/gCRFdjzYs6kXhrLTXhlHsMDUaAqHIBnppR
+#P+W+3d4a6DtXhBx7W6j03tt5jRVKuVYJmSmhTf0Af6ZzhuanxCa2xz5OXLDU5jYI
+#cP4MspnmlahdxZa+xzrQFRPKy+pHdKRa/C9F/3GYOMVCIDtZbJKz94xfwvTqTnOG
+#E86GSIdxtMANxaE9yDq8dUmd1QuQ5KiBdQfuf8phUjSNDkEi73tY7LSObbjesgQs
+#OlAbY3kJ/K7JhBAzCyTN0kERmS9AR9qCPIrJ+X78xUmic5XnNayo63NA7HGIof3D
+#FnKQVhtNqb1z2FFvgvHWkiLVWebTSAqZJTXgsbcRQwiNI5aZTaziqTKnX6Fc0REL
+#V0iR76LerSy85TpxnxZyn2OXciADb113+4BKhAEaCkD1nyc5MEkeHDs4wO2OPL3P
+#idojCAA0GFD1hyI9u1ATWq82MAqQjOWc9QJ/WSHTOZolSOdo+04rtq8c0aDzUNjl
+#QdtcvubuVa5HxDFW/1uv6jcDwOgzS11pbfC+V1VOGJzidEf4mRpwiUBry/AQdEF8
+#ptDPeY0GgAytlj5uMJdMb+6lG+gVilz7ZdxzKVViGwsKHO3GOmmiwd2L0ht2v5js
+#Pwv+m/hkTnKs8UAqlSJs20QRYlk61ochLNArMwB1nsUnsEhWvLMKTby2uC3j9uG/
+#3PDiWDMr1m2ttreht9h4eQ6mFfzTutXan467PorU6t4QvcgdFIKC7O4pkhEFoqGJ
+#QtC2FRAC0PJrRMs3vlE6AGoPOPdYUB4DCtxrDla7dGx5zg4vN1h8awjGc2agc0vU
+#YToI155pYIws47b1BN0imTdDUXxoMKcGO25+sxnuZ86nTh6RaYZKk0pAe4oc7ejp
+#c2WAuCB99qnWBrelkpqhIIrvwSiXPa4xJ0VWpidUOdXdxRk7B50MveBOtLU1zC4j
+#zYNPXLnSIThXnyY9x9jWWRwqP0EexXpQRRNUg5lUpOIpisCJVPqwD2c9nnNorhCr
+#RxjoQtJZakdUTdfO7Th4T9yoDeyupGsZrOLTzyDbKuCJdnflAYQnKaMlVdGVGRAu
+#tPYiQLjGKeKJRQzI/A3TpT6mciDD0xM7XTavETyrDdxVKGpB4SStEjopqN2t1aiJ
+#SarqiIOqsM4UPvEhZCMkzakbAQhQMxEckNOyJZBuiOuudAvsDZmOzp418xMNyRqi
+#J3HS7AynRIBioCg+Sl8wgh12PtnRb2fp3eZWmwNM++F5oHCVwf7VGYzQNZNSwz7P
+#QvSbaVHGNZ825z01r7b1LbnmrgdLy3TzKGYRK1ftrJu3okLNGmz+Qo7Mt6+H0h7n
+#dtBJl8FtXiA5TMuFx+6qpTeCkkj8vqTee3Q0ni3eKo7CfvgMVNC65tQO1b/kz6HY
+#FAv4ACZ8lLPU4deYHpUyeIZbcCMP4KLrT3Ubt7RBrPBFnb70RnY0whg6ne9LaaQT
+#oGGK9gokVCX0J3ubA4RqfUFd9Y8RvZ7T66xlqbSxn8BX5xhW9JOvXt2xeEKHBo3L
+#onXiRIlUIcKL+O4fbgH5LXMmjEI3ZYaMud0hsUL3roCRnTjLtZq13ykVN0QMcjZC
+#mxa6yDt6H0nrXkL3dFJK32Krf8NW47wqHc36wmQsXuei0q8tjjldKn+XsqOrhMRh
+#/QLDEVOn3wbfWndFkno/Yt/HZvVrv4h2b/kXrxSWXBuCjtUGst9d2U+DKPzuQEoO
+#Pmyl38ovWrCbqDbhKCm923a58kW9ageaGryFwfGL9mqyn7oDIJKcOBfVXw1LRCfj
+#lpHR7PKCnNfz9vnoMYGhuejlBn7DsT2lTfbCdqKG+yGR0ywuB+yZNFOO2NGC/da1
+#Q3NUqM/y7G1TTbEt2XuU2B6xXYJBl2iMzvGY0bryYWMAL05piPYHETpPeXqZscDk
+#Q0iXQXG5vPsTHFBig5fM/AcOWWiZvO0EJi1QscHYLTE3QK7g5vsAAAAAAAAAAAAA
+#AAAAAAAAAAAAAAAGEBMYICcuNg==
 #-----END ML-DSA-87 SIGNATURE-----
 #-----BEGIN SIGNATURE-----
-#MGQCMCEBH1dAUn5DRE9kE7KZZevgOO24y0pB6/ZhPXgz8u8TMnRBss/nTL4VOCRS
-#8HBq2wIwIuTkt48vxMOYW+KhIVJy0Bc/O9Im7xey/C2vHK+Cp76z4kkKiK2KIDFt
-#UnnXQi0e
+#MGYCMQDzOSAGucsH1BgDqpF1vxe2VHzqguL6xxMZ3aTrrpxR/SSVAtwv88i6gVF1
+#lGPh160CMQDrKcIGHiGLGuVp8AvLOW2z+W2tYU4Uix/xQWA0Av/OudQKYd9Y8Hop
+#ILShwgRA1+o=
 #-----END SIGNATURE-----
