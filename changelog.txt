@@ -37,6 +37,9 @@ v1.4.7    - (TBA)
           - PATCH: Fixed the SCREEN session re-opening once after leaving it with CTRL-A + D.
           - PATCH: If Tailscale or the SCREEN utility is missing, typing "tailmon" now takes you to the
             option to install it.
+          - PATCH: The log is now trimmed to its set size automatically, when monitoring starts and every
+            6 hours after that. Before, this only happened after opening the log viewer, so it could keep
+            growing on an unattended router.   
           - PATCH: Various bug fixes and enhancements.
 
 v1.4.2    - (September 16, 2026)
