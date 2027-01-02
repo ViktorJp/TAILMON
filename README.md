@@ -1,4 +1,4 @@
-# TAILMON v1.4.6
+# TAILMON v1.4.7
 Asus-Merlin Tailscale Installer, Configurator and Monitor
 
 Updated: 2027-Jan-01
